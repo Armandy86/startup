@@ -16,7 +16,7 @@ def create_database():
             host='localhost',
             port=3306,
             user='root',
-            password='admin123',
+            password='',  # XAMPP default: no password
             charset='utf8mb4'
         )
         
@@ -39,8 +39,8 @@ def create_database():
 def create_tables():
     """Create all required tables using SQLAlchemy"""
     try:
-        # Database connection string
-        DATABASE_URL = "mysql+pymysql://root:admin123@localhost:3306/face_recognition"
+        # Database connection string (XAMPP: no password)
+        DATABASE_URL = "mysql+pymysql://root@localhost:3306/face_recognition"
         engine = create_engine(DATABASE_URL)
         
         # Import models to register them with Base
@@ -65,7 +65,7 @@ def create_tables():
 def test_connection():
     """Test the database connection"""
     try:
-        DATABASE_URL = "mysql+pymysql://root:admin123@localhost:3306/face_recognition"
+        DATABASE_URL = "mysql+pymysql://root@localhost:3306/face_recognition"
         engine = create_engine(DATABASE_URL)
         
         with engine.connect() as connection:

@@ -40,27 +40,35 @@ class ArduinoSerialBridge:
         print("🔍 Searching for Arduino...")
         ports = serial.tools.list_ports.comports()
         
+        # First, try to find usbserial (most common for CH340/Arduino clones)
+        for port in ports:
+            if 'usbserial' in port.device.lower():
+                print(f"✅ Found Arduino on {port.device}: {port.description}")
+                return port.device
+        
+        # Then try Arduino-specific identifiers
         for port in ports:
             # Arduino Uno typically shows up with these identifiers
             if any(keyword in port.description.lower() for keyword in ['arduino', 'ch340', 'usb serial', 'com']):
                 print(f"✅ Found potential Arduino on {port.device}: {port.description}")
                 return port.device
         
-        # If no Arduino-specific port found, list all available ports
+        # Auto-select first available port with cu.usb or tty.usb
+        for port in ports:
+            if 'cu.usb' in port.device or 'tty.usb' in port.device:
+                print(f"✅ Auto-selected port: {port.device}")
+                return port.device
+        
+        # If still no port found, list available ports (no user input in background mode)
         if ports:
             print("\n📋 Available COM ports:")
             for i, port in enumerate(ports, 1):
                 print(f"  {i}. {port.device} - {port.description}")
             
-            # Ask user to select port
-            try:
-                choice = int(input("\nEnter port number (or 0 to exit): "))
-                if choice == 0:
-                    return None
-                if 1 <= choice <= len(ports):
-                    return ports[choice - 1].device
-            except (ValueError, IndexError):
-                pass
+            # Auto-select first port
+            if ports:
+                print(f"\n✅ Auto-selecting first port: {ports[0].device}")
+                return ports[0].device
         
         print("❌ No Arduino found. Please check USB connection.")
         return None

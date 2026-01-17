@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>User Management - Face Recognition System</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            background: white;
+            border-radius: 15px;
+            box-shadow: 0 10px 40px rgba(0, 0, 0, 0.2);
+            overflow: hidden;
+        }
+        .header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 30px;
+            text-align: center;
+        }
+        .header h1 {
+            font-size: 28px;
+            margin-bottom: 10px;
+        }
+        .header p {
+            opacity: 0.9;
+        }
+        .content {
+            padding: 30px;
+        }
+        .stats {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 20px;
+            margin-bottom: 30px;
+        }
+        .stat-card {
+            background: #f8f9fa;
+            padding: 20px;
+            border-radius: 10px;
+            text-align: center;
+            border-left: 4px solid #667eea;
+        }
+        .stat-card h3 {
+            color: #667eea;
+            font-size: 32px;
+            margin-bottom: 5px;
+        }
+        .stat-card p {
+            color: #6c757d;
+            font-size: 14px;
+        }
+        .actions {
+            display: flex;
+            gap: 15px;
+            margin-bottom: 30px;
+            flex-wrap: wrap;
+        }
+        .btn {
+            padding: 12px 24px;
+            border: none;
+            border-radius: 8px;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s;
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .btn-primary {
+            background: #667eea;
+            color: white;
+        }
+        .btn-primary:hover {
+            background: #5568d3;
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(102, 126, 234, 0.4);
+        }
+        .btn-danger {
+            background: #dc3545;
+            color: white;
+        }
+        .btn-danger:hover {
+            background: #c82333;
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(220, 53, 69, 0.4);
+        }
+        .btn-success {
+            background: #28a745;
+            color: white;
+        }
+        .btn-success:hover {
+            background: #218838;
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(40, 167, 69, 0.4);
+        }
+        .users-table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 20px;
+            background: white;
+            border-radius: 10px;
+            overflow: hidden;
+            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
+        }
+        .users-table thead {
+            background: #667eea;
+            color: white;
+        }
+        .users-table th, .users-table td {
+            padding: 15px;
+            text-align: left;
+        }
+        .users-table tbody tr {
+            border-bottom: 1px solid #e9ecef;
+            transition: background 0.2s;
+        }
+        .users-table tbody tr:hover {
+            background: #f8f9fa;
+        }
+        .user-photo {
+            width: 50px;
+            height: 50px;
+            border-radius: 50%;
+            object-fit: cover;
+        }
+        .message {
+            padding: 15px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+            display: none;
+        }
+        .message.success {
+            background: #d4edda;
+            color: #155724;
+            border: 1px solid #c3e6cb;
+        }
+        .message.error {
+            background: #f8d7da;
+            color: #721c24;
+            border: 1px solid #f5c6cb;
+        }
+        .message.show {
+            display: block;
+        }
+        .badge {
+            padding: 4px 12px;
+            border-radius: 12px;
+            font-size: 12px;
+            font-weight: 600;
+        }
+        .badge-student {
+            background: #e3f2fd;
+            color: #1976d2;
+        }
+        .badge-staff {
+            background: #f3e5f5;
+            color: #7b1fa2;
+        }
+        .loading {
+            text-align: center;
+            padding: 40px;
+            color: #6c757d;
+        }
+        .spinner {
+            border: 3px solid #f3f3f3;
+            border-top: 3px solid #667eea;
+            border-radius: 50%;
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
+            margin: 20px auto;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🎓 User Management Dashboard</h1>
+            <p>Manage all registered users in the face recognition system</p>
+        </div>
+        
+        <div class="content">
+            <div id="message" class="message"></div>
+            
+            <div class="stats" id="stats">
+                <div class="stat-card">
+                    <h3 id="totalUsers">-</h3>
+                    <p>Total Users</p>
+                </div>
+                <div class="stat-card">
+                    <h3 id="totalStudents">-</h3>
+                    <p>Students</p>
+                </div>
+                <div class="stat-card">
+                    <h3 id="totalStaff">-</h3>
+                    <p>Staff</p>
+                </div>
+                <div class="stat-card">
+                    <h3 id="orphanedFolders">-</h3>
+                    <p>Orphaned Folders</p>
+                </div>
+            </div>
+            
+            <div class="actions">
+                <button class="btn btn-primary" onclick="refreshUsers()">
+                    🔄 Refresh Users
+                </button>
+                <button class="btn btn-success" onclick="syncFileSystem()">
+                    🗂️ Sync File System
+                </button>
+                <button class="btn btn-primary" onclick="openPhpMyAdmin()">
+                    🗄️ Open phpMyAdmin
+                </button>
+            </div>
+            
+            <div id="usersContainer">
+                <div class="loading">
+                    <div class="spinner"></div>
+                    <p>Loading users...</p>
+                </div>
+            </div>
+        </div>
+    </div>
+    
+    <script>
+        const API_URL = 'http://localhost:8000';
+        let users = [];
+        
+        // Load users on page load
+        document.addEventListener('DOMContentLoaded', () => {
+            refreshUsers();
+        });
+        
+        async function refreshUsers() {
+            showMessage('Loading users...', 'success');
+            try {
+                const response = await fetch(`${API_URL}/get_users`);
+                users = await response.json();
+                renderUsers();
+                updateStats();
+                hideMessage();
+            } catch (error) {
+                showMessage(`Error loading users: ${error.message}`, 'error');
+            }
+        }
+        
+        function renderUsers() {
+            const container = document.getElementById('usersContainer');
+            
+            if (users.length === 0) {
+                container.innerHTML = '<div class="loading"><p>No users found. Register users in the main dashboard.</p></div>';
+                return;
+            }
+            
+            let html = `
+                <table class="users-table">
+                    <thead>
+                        <tr>
+                            <th>Photo</th>
+                            <th>Full Name</th>
+                            <th>ID Number</th>
+                            <th>Role</th>
+                            <th>Department</th>
+                            <th>RFID</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+            `;
+            
+            users.forEach(user => {
+                const photoUrl = user.image_path ? `${API_URL}${user.image_path}` : '';
+                const roleClass = user.role === 'student' ? 'badge-student' : 'badge-staff';
+                
+                html += `
+                    <tr>
+                        <td>
+                            ${photoUrl ? `<img src="${photoUrl}" class="user-photo" alt="${user.full_name}">` : '👤'}
+                        </td>
+                        <td><strong>${user.full_name}</strong></td>
+                        <td>${user.id_no}</td>
+                        <td><span class="badge ${roleClass}">${user.role}</span></td>
+                        <td>${user.department}</td>
+                        <td><code>${user.rfid_uid || 'N/A'}</code></td>
+                        <td>
+                            <button class="btn btn-danger" style="padding: 6px 12px; font-size: 12px;" 
+                                    onclick="deleteUser('${user.id_no}', '${user.full_name}')">
+                                🗑️ Delete
+                            </button>
+                        </td>
+                    </tr>
+                `;
+            });
+            
+            html += '</tbody></table>';
+            container.innerHTML = html;
+        }
+        
+        function updateStats() {
+            document.getElementById('totalUsers').textContent = users.length;
+            document.getElementById('totalStudents').textContent = users.filter(u => u.role === 'student').length;
+            document.getElementById('totalStaff').textContent = users.filter(u => u.role === 'staff').length;
+            
+            // Orphaned folders will be updated after sync
+            document.getElementById('orphanedFolders').textContent = '0';
+        }
+        
+        async function deleteUser(userId, userName) {
+            if (!confirm(`⚠️ Are you sure you want to delete "${userName}"?\n\nThis will:\n- Remove user from database\n- Delete all attendance logs\n- Delete photos and folders\n- Rebuild face database\n\nThis action CANNOT be undone!`)) {
+                return;
+            }
+            
+            showMessage(`Deleting ${userName}...`, 'success');
+            
+            try {
+                const response = await fetch(`${API_URL}/delete_user/${encodeURIComponent(userId)}`, {
+                    method: 'DELETE'
+                });
+                const result = await response.json();
+                
+                if (result.success) {
+                    showMessage(`✅ ${userName} deleted successfully!`, 'success');
+                    await refreshUsers();
+                } else {
+                    showMessage(`❌ Failed to delete user: ${result.error}`, 'error');
+                }
+            } catch (error) {
+                showMessage(`❌ Error: ${error.message}`, 'error');
+            }
+        }
+        
+        async function syncFileSystem() {
+            showMessage('🔄 Syncing file system with database...', 'success');
+            
+            try {
+                const response = await fetch(`${API_URL}/sync_file_system`);
+                const result = await response.json();
+                
+                if (result.success) {
+                    const deletedCount = result.orphaned_folders_deleted.length;
+                    let message = `✅ File system synced successfully!\n\n`;
+                    message += `📊 Database users: ${result.summary.database_users}\n`;
+                    message += `📁 File system folders: ${result.summary.file_system_folders}\n`;
+                    message += `🗑️ Orphaned folders deleted: ${deletedCount}\n`;
+                    
+                    if (deletedCount > 0) {
+                        message += `\nDeleted folders:\n${result.orphaned_folders_deleted.join(', ')}`;
+                    }
+                    
+                    if (result.missing_folders.length > 0) {
+                        message += `\n\n⚠️ Missing folders (in database but not in file system):\n${result.missing_folders.join(', ')}`;
+                    }
+                    
+                    showMessage(message, 'success');
+                    document.getElementById('orphanedFolders').textContent = '0';
+                } else {
+                    showMessage(`❌ Sync failed: ${result.error}`, 'error');
+                }
+            } catch (error) {
+                showMessage(`❌ Error: ${error.message}`, 'error');
+            }
+        }
+        
+        function openPhpMyAdmin() {
+            window.open('http://localhost/phpmyadmin/', '_blank');
+        }
+        
+        function showMessage(text, type) {
+            const messageEl = document.getElementById('message');
+            messageEl.textContent = text;
+            messageEl.className = `message ${type} show`;
+        }
+        
+        function hideMessage() {
+            setTimeout(() => {
+                document.getElementById('message').classList.remove('show');
+            }, 3000);
+        }
+    </script>
+</body>
+</html>
+

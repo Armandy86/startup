@@ -2317,3 +2317,154 @@ async def register_user(
     except Exception as e:
         db.rollback()
         return {"success": False, "error": str(e)}
+
+@app.delete("/delete_user/{user_id}")
+async def delete_user(user_id: str, db: Session = Depends(get_db)):
+    """
+    Delete a user and all their associated data (photos, attendance logs, etc.)
+    user_id can be: id_no, full_name, or rfid_uid
+    """
+    try:
+        # Find user by ID number, name, or RFID
+        user = None
+        if user_id.isdigit() and len(user_id) >= 10:
+            user = db.query(models.User).filter(models.User.id_no == user_id).first()
+        else:
+            user = db.query(models.User).filter(models.User.full_name == user_id).first()
+            if not user:
+                user = db.query(models.User).filter(models.User.rfid_uid == user_id).first()
+        
+        if not user:
+            return {"success": False, "error": f"User not found: {user_id}"}
+        
+        user_name = user.full_name
+        user_folder = user.folder_name
+        user_image = user.image_path
+        
+        logger.info(f"🗑️ Deleting user: {user_name}")
+        
+        # 1. Delete attendance logs
+        attendance_count = db.query(models.AttendanceLog).filter(
+            models.AttendanceLog.user_id == user.id
+        ).count()
+        if attendance_count > 0:
+            db.query(models.AttendanceLog).filter(
+                models.AttendanceLog.user_id == user.id
+            ).delete()
+            logger.info(f"   ✅ Deleted {attendance_count} attendance log(s)")
+        
+        # 2. Delete failed scans
+        failed_count = db.query(models.FailedScan).filter(
+            models.FailedScan.scanned_id == user.id_no
+        ).count()
+        if failed_count > 0:
+            db.query(models.FailedScan).filter(
+                models.FailedScan.scanned_id == user.id_no
+            ).delete()
+            logger.info(f"   ✅ Deleted {failed_count} failed scan(s)")
+        
+        # 3. Delete user from database
+        db.delete(user)
+        db.commit()
+        logger.info(f"   ✅ Deleted user from database")
+        
+        # 4. Delete physical files
+        import shutil
+        
+        # Delete folder in database/
+        folder_path = f"database/{user_folder}"
+        if os.path.exists(folder_path):
+            shutil.rmtree(folder_path)
+            logger.info(f"   ✅ Deleted folder: {folder_path}")
+        
+        # Delete image in static/images/
+        if user_image:
+            image_file = user_image.lstrip('/')
+            if os.path.exists(image_file):
+                os.remove(image_file)
+                logger.info(f"   ✅ Deleted image: {image_file}")
+        
+        # 5. Rebuild face database
+        logger.info(f"🔄 Rebuilding face database...")
+        face_system.build_database('database')
+        logger.info(f"✅ Face database rebuilt")
+        
+        return {
+            "success": True,
+            "message": f"User '{user_name}' deleted successfully",
+            "deleted": {
+                "user": user_name,
+                "attendance_logs": attendance_count,
+                "failed_scans": failed_count
+            }
+        }
+        
+    except Exception as e:
+        logger.error(f"❌ Error deleting user: {e}")
+        db.rollback()
+        return {"success": False, "error": str(e)}
+
+@app.get("/sync_file_system")
+async def sync_file_system(db: Session = Depends(get_db)):
+    """
+    Sync file system with database:
+    - Delete orphaned folders (folders without database entry)
+    - Report missing folders (database entries without folders)
+    """
+    try:
+        import shutil
+        
+        # Get all users from database
+        db_users = db.query(models.User).all()
+        db_folders = {user.folder_name for user in db_users}
+        
+        # Get all folders from file system
+        database_path = "database"
+        if not os.path.exists(database_path):
+            return {"success": False, "error": "Database folder not found"}
+        
+        fs_folders = set()
+        for item in os.listdir(database_path):
+            item_path = os.path.join(database_path, item)
+            if os.path.isdir(item_path):
+                fs_folders.add(item)
+        
+        # Find orphaned folders (in file system but not in database)
+        orphaned_folders = fs_folders - db_folders
+        
+        # Find missing folders (in database but not in file system)
+        missing_folders = db_folders - fs_folders
+        
+        deleted_folders = []
+        
+        # Delete orphaned folders
+        for folder in orphaned_folders:
+            folder_path = os.path.join(database_path, folder)
+            try:
+                shutil.rmtree(folder_path)
+                deleted_folders.append(folder)
+                logger.info(f"🗑️ Deleted orphaned folder: {folder}")
+            except Exception as e:
+                logger.error(f"❌ Failed to delete {folder}: {e}")
+        
+        # Rebuild face database after cleanup
+        if deleted_folders:
+            logger.info("🔄 Rebuilding face database after cleanup...")
+            face_system.build_database('database')
+            logger.info("✅ Face database rebuilt")
+        
+        return {
+            "success": True,
+            "orphaned_folders_deleted": deleted_folders,
+            "missing_folders": list(missing_folders),
+            "summary": {
+                "database_users": len(db_users),
+                "file_system_folders": len(fs_folders),
+                "orphaned_deleted": len(deleted_folders),
+                "missing_folders": len(missing_folders)
+            }
+        }
+        
+    except Exception as e:
+        logger.error(f"❌ Error syncing file system: {e}")
+        return {"success": False, "error": str(e)}

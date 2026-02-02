@@ -88,7 +88,7 @@ function Dashboard({ onLogout }) {
           setRecognition(data.latest_scan);
           recognitionTimer.current = setTimeout(() => {
             setRecognition(null);
-          }, 4000);
+          }, 5000); // 5 seconds display time
         }
       } catch (error) {
         console.error('Error processing message in Dashboard:', error);

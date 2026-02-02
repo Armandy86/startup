@@ -53,12 +53,12 @@ function Header({ onLogout }) {
     // This JSX now uses your exact class names: 'top-bar', 'logo-text', etc.
     <>
       <div className="top-bar">
-        <img src="http://localhost:8000/static/images/FSUUlogo2.png" alt="FSUU Logo" className="header-logo" />
+        <img src="http://localhost:8000/static/images/LOGLOG.png" alt="FSUU Logo" className="header-logo" />
 
         <div className="user-section" ref={dropdownRef}>
           <div className="user-profile">
               <i className="fas fa-user"></i>
-          </div>
+          </div>  
           <button className={`dropdown-btn ${isDropdownOpen ? 'open' : ''}`} onClick={toggleDropdown}>
             <i className="fas fa-chevron-down"></i>
           </button>

@@ -703,7 +703,7 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
         </head>
         <body>
           <div class="container">
-            <h3>🎥 RFID Scanner - Camera Preview</h3>
+            <h3> Please look at the camera</h3>
             <video id="cameraVideo" autoplay playsInline muted></video>
             <div class="controls">
               <button id="closeBtn" class="btn-danger">❌ Close</button>

@@ -44,26 +44,32 @@ def connect_arduino():
         return None
 
 def process_rfid_card(ser, card_uid):
-    """Process detected RFID card"""
+    """Process detected RFID card with FACE VERIFICATION"""
     log(f"\n🆔 RFID Card Detected: {card_uid}")
     
     try:
-        # Query backend for user
+        # Query backend for SECURE face+RFID verification
         response = requests.get(
-            f"{BACKEND_URL}/users/by-rfid/{card_uid}",
+            f"{BACKEND_URL}/verify_gate_entry/{card_uid}",
             timeout=5
         )
         
         if response.status_code == 200:
             data = response.json()
-            if data.get('success') and data.get('user'):
-                user = data['user']
-                log(f"✅ User Found: {user['full_name']} ({user['id_no']})")
-                log(f"   Department: {user['department']}")
-                log(f"   Role: {user['role']}")
+            action = data.get('action', 'DENY')
+            reason = data.get('reason', 'Unknown')
+            user = data.get('user')
+            
+            if action == 'ALLOW' and data.get('success'):
+                # Face + RFID MATCH
+                log(f"✅ VERIFIED: {user['full_name']} ({user['id_no']})")
+                attendance = data.get('attendance', {})
+                if attendance:
+                    log(f"   {attendance.get('action', '')} at {attendance.get('time', '')}")
                 
-                # Send success to Arduino
-                ser.write(b"SUCCESS\n")
+                # Send success with name to Arduino (OLED display)
+                success_cmd = f"SUCCESS:{user['full_name']}\n"
+                ser.write(success_cmd.encode())
                 log("📤 Sent SUCCESS to Arduino")
                 time.sleep(0.5)
                 
@@ -73,8 +79,12 @@ def process_rfid_card(ser, card_uid):
                 
                 return True
             else:
-                log(f"⚠️  Unknown RFID card: {card_uid}")
-                ser.write(b"FAIL\n")
+                # DENIED - mismatch, no face, or unregistered card
+                log(f"🚫 DENIED: {reason}")
+                if user:
+                    ser.write(f"FAIL:{user['full_name']}\n".encode())
+                else:
+                    ser.write(b"FAIL\n")
                 log("📤 Sent FAIL to Arduino")
         else:
             log(f"❌ Backend error: {response.status_code}")

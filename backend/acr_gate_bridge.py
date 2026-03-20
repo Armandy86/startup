@@ -2,281 +2,391 @@
 """
 ACR1281U RFID Reader + Arduino Gate Bridge
 ==========================================
-Reads RFID cards from ACR1281U-C1, checks with backend, and opens Arduino gate
+Reads RFID cards from ACR1281U-C1, checks with backend, and opens Arduino gate.
+Industrial-grade: auto-reconnects, thread-safe, reliable for 24/7 operation.
 """
 
 import serial
 import serial.tools.list_ports
 import time
 import requests
-from rfid_scanner import RFIDScanner
+import threading
 import sys
 
+from rfid_scanner import RFIDScanner
+
+# ─────────────────────────────────────────────
 # Configuration
-BACKEND_URL = "http://localhost:8000"
-ARDUINO_PORT = "/dev/cu.usbserial-140" 
-ARDUINO_BAUDRATE = 115200
+# ─────────────────────────────────────────────
+BACKEND_URL       = "http://localhost:8000"
+ARDUINO_PORT      = "/dev/cu.usbserial-140"
+ARDUINO_BAUDRATE  = 115200
+
+BACKEND_TIMEOUT   = 5      # seconds for HTTP requests
+SERIAL_TIMEOUT    = 1      # seconds for serial read timeout
+RECONNECT_DELAY   = 3      # seconds between reconnect attempts
+MAX_RECONNECTS    = 9999   # effectively unlimited
+
+# ─────────────────────────────────────────────
+# Globals
+# ─────────────────────────────────────────────
+serial_lock = threading.Lock()   # Prevents concurrent writes from multiple threads
+arduino_port_used = ARDUINO_PORT  # Will be updated by auto-detect
+
 
 def log(message):
-    """Print with timestamp"""
+    """Print with timestamp, always flushed immediately."""
     timestamp = time.strftime("%H:%M:%S")
-    print(f"[{timestamp}] {message}", flush=True)  
+    print(f"[{timestamp}] {message}", flush=True)
+
+
+# ─────────────────────────────────────────────
+# Arduino Connection
+# ─────────────────────────────────────────────
 
 def find_arduino_port():
-    """Auto-detect Arduino port"""
-    log("🔍 Searching for Arduino...")
+    """Auto-detect Arduino port by scanning USB serial devices."""
     ports = serial.tools.list_ports.comports()
-    
     for port in ports:
-        desc_lower = port.description.lower()
+        desc_lower  = port.description.lower()
         device_lower = port.device.lower()
-        
-        # Look for USB serial devices
-        if any(keyword in desc_lower or keyword in device_lower 
-               for keyword in ['ch340', 'arduino', 'usb serial', 'usbserial']):
-            log(f"✅ Found Arduino on {port.device}: {port.description}")
+        if any(kw in desc_lower or kw in device_lower
+               for kw in ['ch340', 'arduino', 'usb serial', 'usbserial']):
+            log(f"Found Arduino on {port.device}: {port.description}")
             return port.device
-    
-    log("❌ Arduino not found, using default port")
     return ARDUINO_PORT
 
+
 def connect_arduino(port):
-    """Connect to Arduino"""
+    """Open serial connection to Arduino. Returns serial object or None."""
     try:
-        log(f"🔌 Connecting to Arduino on {port}...")
-        ser = serial.Serial(port, ARDUINO_BAUDRATE, timeout=2)
-        time.sleep(2)  # Wait for Arduino to initialize
+        log(f"Connecting to Arduino on {port}...")
+        ser = serial.Serial(
+            port,
+            ARDUINO_BAUDRATE,
+            timeout=SERIAL_TIMEOUT,
+            write_timeout=2       # Don't block forever on write
+        )
+        time.sleep(1.5)           # Reduced from 2s — enough for Arduino reset
         ser.reset_input_buffer()
-        log("✅ Arduino connected!")
+        ser.reset_output_buffer()
+
+        # Quick ping to confirm Arduino is responsive
+        ser.write(b"PING\n")
+        deadline = time.time() + 2.0
+        while time.time() < deadline:
+            if ser.in_waiting:
+                resp = ser.readline().decode('utf-8', errors='ignore').strip()
+                if "PONG" in resp or "System Ready" in resp:
+                    log("Arduino connected and responsive!")
+                    return ser
+            time.sleep(0.05)
+
+        log("Arduino connected (no PONG — still usable)")
         return ser
+
     except serial.SerialException as e:
-        log(f"❌ Failed to connect to Arduino: {e}")
-        log(f"   Please check:")
-        log(f"   - Arduino is connected via USB")
-        log(f"   - Correct port: {port}")
-        log(f"   - No other program is using the port")
+        log(f"Failed to connect to Arduino: {e}")
         return None
 
-def send_arduino_command(ser, command):
-    """Send command to Arduino"""
-    try:
-        ser.write(f"{command}\n".encode())
-        log(f"📤 → Arduino: {command}")
-        time.sleep(0.3)
-        
-        # Read response
-        if ser.in_waiting:
-            response = ser.readline().decode('utf-8', errors='ignore').strip()
-            if response:
-                log(f"📥 ← Arduino: {response}")
-    except Exception as e:
-        log(f"❌ Error sending command: {e}")
 
-def check_backend_connection():
-    """Check if backend is running"""
-    try:
-        response = requests.get(f"{BACKEND_URL}/connection_test", timeout=3)
-        if response.status_code == 200:
-            log("✅ Backend connection OK")
-            return True
-    except Exception as e:
-        log(f"❌ Backend not reachable: {e}")
-        log(f"   Please start the backend server first!")
-        return False
+def reconnect_arduino(current_ser):
+    """Close existing connection (if any) and reconnect. Returns new serial object."""
+    if current_ser:
+        try:
+            current_ser.close()
+        except Exception:
+            pass
 
-def process_rfid_card(ser, card_uid):
+    for attempt in range(1, MAX_RECONNECTS + 1):
+        log(f"Reconnect attempt {attempt}...")
+        time.sleep(RECONNECT_DELAY)
+        ser = connect_arduino(arduino_port_used)
+        if ser:
+            log("Arduino reconnected successfully!")
+            return ser
+        log(f"Reconnect failed, retrying in {RECONNECT_DELAY}s...")
+
+    return None
+
+
+# ─────────────────────────────────────────────
+# Arduino Communication
+# ─────────────────────────────────────────────
+
+# Shared mutable reference so send_arduino_command can trigger reconnect
+_arduino_state = {"ser": None}
+
+
+def send_arduino_command(command):
     """
-    Process detected RFID card:
-    1. Query backend for user
-    2. If registered, open gate
-    3. Update dashboard via backend
+    Thread-safe serial write to Arduino.
+    Auto-reconnects if the connection is lost.
     """
-    log("")
-    log("=" * 70)
-    log(f"🆔 RFID Card Detected: {card_uid}")
-    log("=" * 70)
-    
-    try:
-        # Query backend for user
-        log(f"📡 Checking with backend...")
-        response = requests.get(
-            f"{BACKEND_URL}/users/by-rfid/{card_uid}",
-            timeout=5
-        )
-        
-        if response.status_code == 200:
-            data = response.json()
-            
-            if data.get('success') and data.get('user'):
-                user = data['user']
-                
-                # User found - display info
-                log("✅ USER REGISTERED!")
-                log(f"   👤 Name: {user['full_name']}")
-                log(f"   🆔 ID: {user['id_no']}")
-                log(f"   🏢 Department: {user['department']}")
-                log(f"   🎭 Role: {user['role']}")
-                log("")
-                
-                # Send SUCCESS signal (Green LED)
-                send_arduino_command(ser, "SUCCESS")
-                time.sleep(0.3)
-                
-                # Open gate
-                log("🚪 OPENING GATE...")
-                send_arduino_command(ser, "OPEN_GATE")
-                
-                log("✅ Gate opened! Dashboard updated!")
-                log("=" * 70)
-                
-                return True
-                
-            else:
-                # Card not registered
-                log("⚠️  CARD NOT REGISTERED")
-                log(f"   Please register this card in the system")
-                log("")
-                
-                # Send FAIL signal (Red LED)
-                send_arduino_command(ser, "FAIL")
-                
-                log("=" * 70)
-                return False
-        else:
-            log(f"❌ Backend error: HTTP {response.status_code}")
-            send_arduino_command(ser, "FAIL")
-            log("=" * 70)
-            return False
-            
-    except requests.exceptions.Timeout:
-        log(f"⏱️  Backend timeout - server too slow")
-        send_arduino_command(ser, "FAIL")
-        log("=" * 70)
-        return False
-        
-    except requests.exceptions.ConnectionError:
-        log(f"❌ Backend connection failed")
-        log(f"   Is the backend running on {BACKEND_URL}?")
-        send_arduino_command(ser, "FAIL")
-        log("=" * 70)
-        return False
-        
-    except Exception as e:
-        log(f"❌ Unexpected error: {e}")
-        import traceback
-        traceback.print_exc()
-        send_arduino_command(ser, "FAIL")
-        log("=" * 70)
-        return False
+    global _arduino_state
 
-def read_arduino_status(ser):
-    """Read status messages from Arduino"""
+    with serial_lock:
+        for attempt in range(3):
+            ser = _arduino_state["ser"]
+            if ser is None or not ser.is_open:
+                log("Serial not open — reconnecting...")
+                ser = reconnect_arduino(ser)
+                _arduino_state["ser"] = ser
+                if ser is None:
+                    log("Could not reconnect to Arduino")
+                    return
+
+            try:
+                ser.reset_output_buffer()        # clear any stale outgoing data
+                ser.write(f"{command}\n".encode())
+                ser.flush()
+                log(f"-> Arduino: {command}")
+
+                # Brief wait then drain any response (non-blocking)
+                time.sleep(0.05)
+                _drain_serial(ser)
+                return
+
+            except (serial.SerialException, OSError) as e:
+                log(f"Serial write error (attempt {attempt+1}/3): {e}")
+                try:
+                    ser.close()
+                except Exception:
+                    pass
+                _arduino_state["ser"] = None
+                time.sleep(0.2)
+
+        log("Failed to send command after 3 attempts")
+
+
+def _drain_serial(ser):
+    """Read and log any pending Arduino output without blocking."""
     try:
         while ser.in_waiting:
             line = ser.readline().decode('utf-8', errors='ignore').strip()
             if line:
-                if line.startswith("STATUS:GATE_OPEN"):
-                    log("🚪 ✅ Gate is OPEN")
-                elif line.startswith("STATUS:GATE_CLOSED"):
-                    log("🚪 🔒 Gate is CLOSED")
-                elif "System Ready" in line:
-                    log("✅ Arduino system ready")
-                elif not line.startswith("RFID:"):
-                    log(f"📥 Arduino: {line}")
+                log(f"<- Arduino: {line}")
     except Exception:
         pass
 
-def main():
-    """Main entry point"""
-    log("")
-    log("=" * 70)
-    log("🚀 ACR1281U + Arduino Gate Bridge")
-    log("=" * 70)
-    log("📱 RFID Reader: ACR1281U-C1 (PC-connected)")
-    log("🎛️  Arduino: Gate/Servo Control")
-    log("🌐 Backend: " + BACKEND_URL)
-    log("=" * 70)
-    log("")
-    
-    # Check backend connection
-    if not check_backend_connection():
-        log("❌ Cannot start - backend not available")
-        return 1
-    
-    # Find and connect to Arduino
-    arduino_port = find_arduino_port()
-    ser = connect_arduino(arduino_port)
-    
-    if not ser:
-        log("❌ Cannot start - Arduino not connected")
-        return 1
-    
-    log("")
-    log("✅ All systems ready!")
-    log("")
-    log("=" * 70)
-    log("🎯 WAITING FOR RFID CARDS...")
-    log("=" * 70)
-    log("👉 Tap your ID card on the ACR1281U reader")
-    log("⌨️  Press Ctrl+C to stop")
-    log("=" * 70)
-    log("")
-    
-    # Create RFID scanner with callback
-    def on_card_detected(card_uid):
-        """Callback when card is detected"""
-        process_rfid_card(ser, card_uid)
-    
-    rfid_scanner = RFIDScanner(on_card_detected=on_card_detected)
-    
+
+# ─────────────────────────────────────────────
+# Backend Communication
+# ─────────────────────────────────────────────
+
+def check_backend_connection():
+    """Verify backend is reachable before starting."""
     try:
-        # Start RFID scanner
+        r = requests.get(f"{BACKEND_URL}/connection_test", timeout=3)
+        if r.status_code == 200:
+            log("Backend connection OK")
+            return True
+    except Exception as e:
+        log(f"Backend not reachable: {e}")
+    return False
+
+
+# ─────────────────────────────────────────────
+# RFID Card Processing
+# ─────────────────────────────────────────────
+
+# Prevent the RFID callback from processing the same card concurrently
+_processing_lock = threading.Lock()
+
+
+def process_rfid_card(card_uid):
+    """
+    Process detected RFID card with FACE VERIFICATION.
+    Called from RFID scanner thread — fully thread-safe.
+    """
+    # Skip if another card is already being processed
+    if not _processing_lock.acquire(blocking=False):
+        log(f"Busy processing previous card — skipping {card_uid}")
+        return
+
+    try:
+        log("")
+        log("=" * 60)
+        log(f"RFID Card Detected: {card_uid}")
+        log("=" * 60)
+
+        # Query backend for secure face + RFID verification
+        try:
+            r = requests.get(
+                f"{BACKEND_URL}/verify_gate_entry/{card_uid}",
+                timeout=BACKEND_TIMEOUT
+            )
+        except requests.exceptions.Timeout:
+            log("Backend timeout — sending FAIL to Arduino")
+            send_arduino_command("FAIL")
+            return
+        except requests.exceptions.ConnectionError:
+            log(f"Backend not reachable at {BACKEND_URL} — sending FAIL")
+            send_arduino_command("FAIL")
+            return
+        except Exception as e:
+            log(f"Unexpected backend error: {e}")
+            send_arduino_command("FAIL")
+            return
+
+        if r.status_code != 200:
+            log(f"Backend HTTP error {r.status_code} — sending FAIL")
+            send_arduino_command("FAIL")
+            return
+
+        data    = r.json()
+        action  = data.get("action", "DENY")
+        reason  = data.get("reason", "Unknown")
+        user    = data.get("user")
+
+        if action == "ALLOW" and data.get("success"):
+            # ─── GRANT ACCESS ───
+            log(f"VERIFIED: {user['full_name']} ({user['id_no']})")
+            attendance = data.get("attendance", {})
+            if attendance:
+                log(f"  {attendance.get('action','')} at {attendance.get('time','')}")
+
+            send_arduino_command(f"SUCCESS:{user['full_name']}")
+            time.sleep(0.15)   # short gap so Arduino processes SUCCESS before OPEN
+            send_arduino_command("OPEN_GATE")
+            log("Gate opened! Attendance logged!")
+
+        else:
+            # ─── DENY ACCESS ───
+            log(f"ACCESS DENIED: {reason}")
+
+            face_user = data.get("face_user")
+            if face_user:
+                log(f"  Face: {face_user['full_name']} | Card: {user['full_name'] if user else '?'}")
+                log("  MISMATCH — face and card do not belong to the same person!")
+                name = user['full_name'] if user else "Unknown"
+                send_arduino_command(f"FAIL:{name}")
+            elif user:
+                log(f"  Card: {user['full_name']} ({user['id_no']})")
+                send_arduino_command(f"FAIL:{user['full_name']}")
+            else:
+                send_arduino_command("FAIL")
+
+        log("=" * 60)
+
+    finally:
+        _processing_lock.release()
+
+
+# ─────────────────────────────────────────────
+# Arduino Status Reader (background thread)
+# ─────────────────────────────────────────────
+
+def arduino_reader_thread():
+    """
+    Dedicated background thread that continuously reads from Arduino.
+    This keeps the serial buffer drained so the Arduino never blocks.
+    """
+    while True:
+        try:
+            ser = _arduino_state["ser"]
+            if ser and ser.is_open:
+                while ser.in_waiting:
+                    line = ser.readline().decode('utf-8', errors='ignore').strip()
+                    if line and not line.startswith("RFID:"):
+                        if "GATE_OPEN" in line:
+                            log("Gate is OPEN")
+                        elif "GATE_CLOSED" in line:
+                            log("Gate is CLOSED")
+                        elif "System Ready" in line:
+                            log("Arduino system ready")
+                        else:
+                            log(f"Arduino: {line}")
+            time.sleep(0.05)
+
+        except (serial.SerialException, OSError):
+            time.sleep(0.5)  # Wait before retrying
+        except Exception:
+            time.sleep(0.5)
+
+
+# ─────────────────────────────────────────────
+# Main
+# ─────────────────────────────────────────────
+
+def main():
+    global arduino_port_used
+
+    log("")
+    log("=" * 60)
+    log("ACR1281U + Arduino Gate Bridge  [Industrial Mode]")
+    log("=" * 60)
+    log(f"Backend : {BACKEND_URL}")
+    log(f"Baudrate: {ARDUINO_BAUDRATE}")
+    log("=" * 60)
+    log("")
+
+    # Verify backend is up
+    if not check_backend_connection():
+        log("Cannot start — backend not available. Start the backend first.")
+        return 1
+
+    # Find & connect to Arduino
+    arduino_port_used = find_arduino_port()
+    ser = connect_arduino(arduino_port_used)
+    if not ser:
+        log("Cannot start — Arduino not connected. Check USB cable and port.")
+        return 1
+
+    _arduino_state["ser"] = ser
+
+    # Start background reader thread (keeps serial buffer clear)
+    reader = threading.Thread(target=arduino_reader_thread, daemon=True)
+    reader.start()
+    log("Serial reader thread started")
+
+    log("")
+    log("All systems ready!")
+    log("=" * 60)
+    log("Waiting for RFID cards...")
+    log("Press Ctrl+C to stop")
+    log("=" * 60)
+    log("")
+
+    # RFID scanner — callback is called from scanner's own thread
+    rfid_scanner = RFIDScanner(on_card_detected=process_rfid_card)
+
+    try:
         if not rfid_scanner.start_scanning():
-            log("❌ Failed to start RFID scanner")
-            log("   Please check:")
-            log("   - ACR1281U is connected")
-            log("   - pyscard is installed: pip install pyscard")
-            ser.close()
+            log("Failed to start RFID scanner")
+            log("  Check: ACR1281U is connected and pyscard is installed")
+            _arduino_state["ser"].close()
             return 1
-        
-        # Main loop - just read Arduino status
+
+        # Keep main thread alive (all work happens in threads)
         while True:
-            read_arduino_status(ser)
-            time.sleep(0.1)
-            
+            time.sleep(1)
+
     except KeyboardInterrupt:
         log("")
-        log("")
-        log("=" * 70)
-        log("⏹️  SHUTTING DOWN...")
-        log("=" * 70)
-        
-        # Stop RFID scanner
+        log("=" * 60)
+        log("Shutting down...")
+        log("=" * 60)
         rfid_scanner.stop_scanning()
-        
-        # Close Arduino
-        if ser and ser.is_open:
-            ser.close()
-            log("✅ Arduino disconnected")
-        
-        log("✅ Bridge stopped")
-        log("=" * 70)
-        
+        s = _arduino_state["ser"]
+        if s and s.is_open:
+            s.close()
+        log("Bridge stopped cleanly.")
+        log("=" * 60)
+
     except Exception as e:
-        log(f"❌ Fatal error: {e}")
+        log(f"Fatal error: {e}")
         import traceback
         traceback.print_exc()
-        
-        # Cleanup
-        if 'rfid_scanner' in locals():
+        if "rfid_scanner" in dir():
             rfid_scanner.stop_scanning()
-        if ser and ser.is_open:
-            ser.close()
-        
+        s = _arduino_state["ser"]
+        if s and s.is_open:
+            s.close()
         return 1
-    
+
     return 0
+
 
 if __name__ == "__main__":
     sys.exit(main())
-

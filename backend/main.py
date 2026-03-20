@@ -51,6 +51,58 @@ RETENTION_CONFIG_FILE = "retention_config.txt"
 last_failed_recognition_time = {}
 FAILED_RECOGNITION_COOLDOWN = 5  # seconds
 
+# --- Current Face Recognition State ---
+# Stores the most recently recognized face so RFID verification can check against it
+# This ensures the gate only opens when face + RFID match
+current_face_recognition = {
+    "user_id_no": None,
+    "user_full_name": None,
+    "timestamp": 0,
+    "expire_seconds": 15,  # Face recognition expires after 15 seconds
+    "attendance_logged": False  # True after /verify_face_first logs attendance
+}
+
+def set_current_face(id_no, full_name):
+    """Store the currently recognized face for RFID cross-check"""
+    current_face_recognition["user_id_no"] = id_no
+    current_face_recognition["user_full_name"] = full_name
+    current_face_recognition["timestamp"] = time.time()
+    current_face_recognition["attendance_logged"] = False  # reset flag for new scan
+    print(f"🧠 Stored current face: {full_name} ({id_no})")
+
+def get_current_face():
+    """Get the currently recognized face, or None if expired"""
+    if current_face_recognition["user_id_no"] is None:
+        return None
+    elapsed = time.time() - current_face_recognition["timestamp"]
+    if elapsed > current_face_recognition["expire_seconds"]:
+        print(f"⏰ Face recognition expired ({elapsed:.1f}s > {current_face_recognition['expire_seconds']}s)")
+        clear_current_face()
+        return None
+    return {
+        "id_no": current_face_recognition["user_id_no"],
+        "full_name": current_face_recognition["user_full_name"]
+    }
+
+def clear_current_face():
+    """Clear the stored face recognition"""
+    current_face_recognition["user_id_no"] = None
+    current_face_recognition["user_full_name"] = None
+    current_face_recognition["timestamp"] = 0
+    current_face_recognition["attendance_logged"] = False
+
+def mark_attendance_logged():
+    """Mark that attendance was already logged for the current face.
+    This prevents /verify_face_first and /verify_gate_entry from both logging attendance
+    for the same tap when both code paths race to process the same card.
+    """
+    current_face_recognition["attendance_logged"] = True
+    print("📝 Attendance marked as already logged for current face")
+
+def is_attendance_logged():
+    """Check if attendance was already logged for the current face"""
+    return current_face_recognition.get("attendance_logged", False)
+
 def get_retention_days():
     """Get retention period from config file, default to 30 days"""
     try:
@@ -1339,6 +1391,63 @@ async def broadcast_to_arduino(command: str):
             print(f"❌ Error sending to Arduino: {e}")
             rfid_websocket_connections.discard(websocket)
 
+async def broadcast_scan_result(user_data: dict, attendance_data: dict, db):
+    """
+    Broadcast a verified gate-entry result to all WebSocket clients so the
+    website always shows the same result that the Arduino received.
+    This is called by /verify_gate_entry (acr_gate_bridge.py path) so that
+    the website updates from the SINGLE authoritative decision rather than
+    from a parallel /verify_face_first call that may race.
+    """
+    today = date.today()
+    try:
+        total_entries = db.query(models.AttendanceLog).filter(
+            models.AttendanceLog.log_date == today
+        ).count()
+        student_entries = db.query(models.AttendanceLog).join(models.User).filter(
+            models.AttendanceLog.log_date == today,
+            models.User.role == models.RoleEnum.student
+        ).count()
+        staff_entries = db.query(models.AttendanceLog).join(models.User).filter(
+            models.AttendanceLog.log_date == today,
+            models.User.role == models.RoleEnum.staff
+        ).count()
+        failed_scans = db.query(models.FailedScan).filter(
+            models.FailedScan.timestamp >= datetime.combine(today, datetime.min.time()),
+            models.FailedScan.timestamp < datetime.combine(today + timedelta(days=1), datetime.min.time())
+        ).count()
+    except Exception:
+        total_entries = student_entries = staff_entries = failed_scans = 0
+
+    latest_scan = {
+        "full_name": user_data.get("full_name", "Unknown"),
+        "id_no": user_data.get("id_no", ""),
+        "department": user_data.get("department", "Unknown"),
+        "image_path": user_data.get("image_path", ""),
+        "role": user_data.get("role", ""),
+        "status": attendance_data.get("action", "TIME IN"),
+        "log_time": attendance_data.get("time", ""),
+        "failure_reason": attendance_data.get("failure_reason", None),
+    }
+
+    payload = {
+        "stats": {
+            "total_entries": total_entries,
+            "students_entered": student_entries,
+            "staff_entered": staff_entries,
+            "failed_scans": failed_scans,
+        },
+        "latest_scan": latest_scan,
+    }
+
+    for websocket in rfid_websocket_connections.copy():
+        try:
+            await websocket.send_json(payload)
+            print(f"📤 Broadcast scan result to website: {latest_scan['full_name']} - {latest_scan['status']}")
+        except Exception as e:
+            print(f"❌ Error broadcasting scan result: {e}")
+            rfid_websocket_connections.discard(websocket)
+
 @app.post("/verify_face_first")
 async def verify_face_first(image: UploadFile = File(...), id_no: str = Form(None), db: Session = Depends(get_db)):
     """
@@ -1634,11 +1743,16 @@ async def verify_face_first(image: UploadFile = File(...), id_no: str = Form(Non
         face_system.reset_detection_state()
         print("🔄 Anti-spoofing state reset - ready for next person")
         
-        # Send SUCCESS command to Arduino via WebSocket (open gate, green LED)
-        await broadcast_to_arduino("SUCCESS")
-        # Delay to let Arduino process SUCCESS (LED, beep) before sending OPEN_GATE
-        await asyncio.sleep(0.5)
-        await broadcast_to_arduino("OPEN_GATE")
+        # ── RACE-CONDITION FIX ──────────────────────────────────────────
+        # Do NOT clear_current_face() here. acr_gate_bridge.py calls
+        # /verify_gate_entry/{uid} for the same tap and needs the face state
+        # to still be present to authorise the gate. If we clear it here,
+        # the bridge sees "no face" and sends FAIL to the Arduino even though
+        # the website already shows SUCCESS.
+        # Instead, mark attendance as already logged so verify_gate_entry
+        # skips the second attendance write.
+        mark_attendance_logged()
+        # ────────────────────────────────────────────────────────────────
         
         return {
             "status": "SUCCESS",
@@ -1661,6 +1775,9 @@ async def verify_face_first(image: UploadFile = File(...), id_no: str = Form(Non
     
     # If no ID was provided, just return face recognition result WITHOUT logging attendance
     print("✅ Face Recognized - Waiting for ID scan to complete verification")
+    
+    # Store the recognized face for RFID cross-verification (used by acr_gate_bridge.py)
+    set_current_face(recognized_user.id_no, recognized_user.full_name)
     
     # NOTE: Don't reset anti-spoofing state here yet - waiting for ID verification
     # Will reset after full SUCCESS or if person walks away (timeout)
@@ -2137,6 +2254,199 @@ async def get_user_by_rfid(rfid_uid: str, db: Session = Depends(get_db)):
         
     except Exception as e:
         return {"error": str(e), "success": False}
+
+@app.get("/verify_gate_entry/{rfid_uid}")
+async def verify_gate_entry(rfid_uid: str, db: Session = Depends(get_db)):
+    """
+    SECURE Gate Entry Verification:
+    Checks that the RFID card matches the currently recognized face.
+    Used by acr_gate_bridge.py to prevent ID/face mismatch.
+    
+    Flow:
+    1. Face is recognized by camera → stored in backend state
+    2. RFID card is tapped → this endpoint checks if face matches card
+    3. Only opens gate if face + RFID match
+    """
+    try:
+        # Step 1: Look up the RFID card user
+        user = db.query(models.User).filter(models.User.rfid_uid == rfid_uid).first()
+        
+        if not user:
+            print(f"❌ RFID card {rfid_uid} not registered in database")
+            return {
+                "success": False,
+                "action": "DENY",
+                "reason": "Card not registered",
+                "user": None
+            }
+        
+        user_data = {
+            "id_no": user.id_no,
+            "full_name": user.full_name,
+            "role": user.role.value,
+            "department": user.department.name if user.department else "Unknown",
+            "folder_name": user.folder_name,
+            "image_path": user.image_path,
+            "rfid_uid": user.rfid_uid
+        }
+        
+        # Step 2: Check if there's a currently recognized face
+        current_face = get_current_face()
+        
+        if current_face is None:
+            print(f"⚠️ No face recognized - cannot verify gate entry for {user.full_name}")
+            # Broadcast deny to website so the card display updates
+            await broadcast_scan_result(
+                user_data,
+                {"action": "FAILED", "time": datetime.now().strftime("%I:%M:%S %p"),
+                 "failure_reason": "No face recognized"},
+                db
+            )
+            return {
+                "success": False,
+                "action": "DENY",
+                "reason": "No face recognized - please show your face to the camera first",
+                "user": user_data
+            }
+        
+        # Step 3: Compare face recognition with RFID card
+        if current_face["id_no"] != user.id_no:
+            print(f"🚫 MISMATCH! Face: {current_face['full_name']} ({current_face['id_no']}) vs Card: {user.full_name} ({user.id_no})")
+            
+            # Log the failed scan
+            log_failed_scan(
+                db, user.id_no, "Face Mismatch",
+                f"Face recognized as {current_face['full_name']} but RFID card belongs to {user.full_name}"
+            )
+            
+            # Clear the face state (prevent reuse after mismatch)
+            clear_current_face()
+
+            # Broadcast mismatch to website
+            await broadcast_scan_result(
+                user_data,
+                {"action": "FAILED", "time": datetime.now().strftime("%I:%M:%S %p"),
+                 "failure_reason": "Face and ID mismatch"},
+                db
+            )
+            
+            return {
+                "success": False,
+                "action": "DENY",
+                "reason": f"Face mismatch - Face: {current_face['full_name']}, Card: {user.full_name}",
+                "user": user_data,
+                "face_user": {
+                    "id_no": current_face["id_no"],
+                    "full_name": current_face["full_name"]
+                }
+            }
+        
+        # Step 4: MATCH! Face and RFID belong to the same person
+        print(f"✅ MATCH! Face + RFID verified for {user.full_name} ({user.id_no})")
+        
+        current_time = datetime.now()
+        today = date.today()
+
+        # ── RACE-CONDITION FIX ───────────────────────────────────────────────
+        # /verify_face_first may have already logged attendance for this tap
+        # (it runs concurrently with acr_gate_bridge.py's /verify_gate_entry call).
+        # If it did, skip the second write; just open the gate and update website.
+        if is_attendance_logged():
+            print(f"⏩ Attendance already logged by /verify_face_first — skipping duplicate write for {user.full_name}")
+            # Retrieve the most recent log to return correct status/time to the caller
+            existing_log = db.query(models.AttendanceLog).filter(
+                models.AttendanceLog.user_id == user.id,
+                models.AttendanceLog.log_date == today
+            ).order_by(models.AttendanceLog.time_in.desc()).first()
+            if existing_log:
+                if existing_log.time_out:
+                    status_message = "TIME OUT"
+                    log_time = existing_log.time_out.strftime("%I:%M:%S %p")
+                else:
+                    status_message = "TIME IN"
+                    log_time = existing_log.time_in.strftime("%I:%M:%S %p")
+            else:
+                status_message = "TIME IN"
+                log_time = current_time.strftime("%I:%M:%S %p")
+        else:
+            # Normal path — log attendance now
+            existing_log = db.query(models.AttendanceLog).filter(
+                models.AttendanceLog.user_id == user.id,
+                models.AttendanceLog.log_date == today
+            ).order_by(models.AttendanceLog.time_in.desc()).first()
+            
+            if existing_log:
+                if existing_log.time_out is None:
+                    existing_log.time_out = current_time
+                    db.commit()
+                    status_message = "TIME OUT"
+                    log_time = existing_log.time_out.strftime("%I:%M:%S %p")
+                    print(f"✅ {user.full_name} checked OUT at {log_time}")
+                else:
+                    new_log = models.AttendanceLog(
+                        user_id=user.id,
+                        time_in=current_time,
+                        log_date=today
+                    )
+                    db.add(new_log)
+                    db.commit()
+                    status_message = "TIME IN"
+                    log_time = new_log.time_in.strftime("%I:%M:%S %p")
+                    print(f"✅ {user.full_name} starting NEW cycle - checked IN at {log_time}")
+            else:
+                new_log = models.AttendanceLog(
+                    user_id=user.id,
+                    time_in=current_time,
+                    log_date=today
+                )
+                db.add(new_log)
+                db.commit()
+                status_message = "TIME IN"
+                log_time = new_log.time_in.strftime("%I:%M:%S %p")
+                print(f"✅ {user.full_name} checked IN at {log_time}")
+        # ─────────────────────────────────────────────────────────────────────
+        
+        attendance_data = {
+            "action": status_message,
+            "time": log_time,
+            "date": today.strftime("%Y-%m-%d")
+        }
+
+        # Clear the face state (one-time use per verification)
+        clear_current_face()
+
+        # ── WEBSITE UPDATE ───────────────────────────────────────────────────
+        # Broadcast the verified result to all WebSocket clients so the website
+        # shows exactly the same outcome the Arduino received.
+        await broadcast_scan_result(user_data, attendance_data, db)
+        # ─────────────────────────────────────────────────────────────────────
+        
+        return {
+            "success": True,
+            "action": "ALLOW",
+            "reason": "Face + RFID verified",
+            "user": user_data,
+            "attendance": attendance_data
+        }
+        
+    except Exception as e:
+        print(f"❌ Error in verify_gate_entry: {e}")
+        import traceback
+        traceback.print_exc()
+        return {
+            "success": False,
+            "action": "DENY",
+            "reason": f"System error: {str(e)}",
+            "user": None
+        }
+
+@app.get("/current_face_status")
+async def current_face_status():
+    """Check if a face is currently recognized (for debugging)"""
+    face = get_current_face()
+    if face:
+        return {"has_face": True, "face": face}
+    return {"has_face": False, "face": None}
 
 @app.post("/rebuild_face_database")
 async def rebuild_face_database():

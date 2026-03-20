@@ -54,6 +54,12 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
   const lastFaceTimeRef = useRef(Date.now());
   const lastCheckedDateRef = useRef(new Date().toDateString());
 
+  // ── CONCURRENCY GUARDS ──────────────────────────────────────────
+  // Prevents multiple simultaneous face recognition HTTP requests
+  const isRecognizingRef = useRef(false);
+  // Prevents duplicate "restart recognition in 500ms" timers stacking up
+  const recognitionRestartTimerRef = useRef(null);
+
   const [registerModalOpen, setRegisterModalOpen] = useState(false);
   const [registerForm, setRegisterForm] = useState({
     full_name: '',
@@ -442,34 +448,72 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
                 
                 const verificationResult = await response.json();
                 
-                // CRITICAL FIX: Use RFID user data if verification result doesn't include it
-                const userData = verificationResult.user || rfidData.user || faceResult.user;
-                const attendanceData = verificationResult.attendance || {};
-                
-                setTestResult({
-                  status: 'SUCCESS',
-                  user: userData,
-                  attendance: attendanceData,
-                  id_verified: true,
-                  rfid_confirmed: true,
-                  isRFIDMode: true
-                });
-                
-                updateCameraStatus('SUCCESS - Match confirmed!', 'success');
-                
-                setTimeout(() => {
-                  fetchCurrentStats();
-                }, 100);
-                
-                setTimeout(() => {
-                  setTestResult(null);
-                  setRfidDetected(null);
-                  setRfidUser(null);
-                  setFaceScanned(false);
-                  setScannedUserName('');
-                  window.faceRecognitionResult = null;
-                  updateCameraStatus('Ready for next person - Show your face to the camera');
-                }, 5000);
+                // CHECK backend response - only show SUCCESS if backend confirms
+                if (verificationResult.status === 'MISMATCH_WARNING') {
+                  // Backend detected mismatch during re-verification
+                  setTestResult({
+                    status: 'MISMATCH_WARNING',
+                    user: rfidData.user,
+                    recognized_user: verificationResult.recognized_user || faceResult.user,
+                    scanned_user: rfidData.user,
+                    isRFIDMode: true
+                  });
+                  
+                  updateCameraStatus('MISMATCH - Face and ID do not match!', 'error');
+                  
+                  setTimeout(() => {
+                    fetchCurrentStats();
+                  }, 100);
+                  
+                  setTimeout(() => {
+                    setTestResult(null);
+                    setRfidDetected(null);
+                    setRfidUser(null);
+                    setFaceScanned(false);
+                    setScannedUserName('');
+                    window.faceRecognitionResult = null;
+                    updateCameraStatus('Ready for next person - Show your face to the camera');
+                    
+                    if (cameraWindowRef.current && !cameraWindowRef.current.closed) {
+                      const v = cameraWindowRef.current.document.getElementById('cameraVideo');
+                      if (v) startContinuousFaceRecognition(v);
+                    }
+                  }, 5000);
+                } else {
+                  // SUCCESS - Face and ID verified
+                  const userData = verificationResult.user || rfidData.user || faceResult.user;
+                  const attendanceData = verificationResult.attendance || {};
+                  
+                  setTestResult({
+                    status: 'SUCCESS',
+                    user: userData,
+                    attendance: attendanceData,
+                    id_verified: true,
+                    rfid_confirmed: true,
+                    isRFIDMode: true
+                  });
+                  
+                  updateCameraStatus('SUCCESS - Match confirmed!', 'success');
+                  
+                  setTimeout(() => {
+                    fetchCurrentStats();
+                  }, 100);
+                  
+                  setTimeout(() => {
+                    setTestResult(null);
+                    setRfidDetected(null);
+                    setRfidUser(null);
+                    setFaceScanned(false);
+                    setScannedUserName('');
+                    window.faceRecognitionResult = null;
+                    updateCameraStatus('Ready for next person - Show your face to the camera');
+                    // Restart recognition for the next person
+                    if (cameraWindowRef.current && !cameraWindowRef.current.closed) {
+                      const v = cameraWindowRef.current.document.getElementById('cameraVideo');
+                      if (v) startContinuousFaceRecognition(v);
+                    }
+                  }, 5000);
+                }
               }, 'image/jpeg');
             }
           }
@@ -477,6 +521,9 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
           updateCameraStatus('Error logging attendance', 'error');
         }
         
+        // Fallback timer: runs if toBlob / camera was unavailable.
+        // Clears state and restarts recognition in case the inner timer didn't run.
+        // Uses recognitionRestartTimerRef dedup so it won't double-restart if inner timer ran.
         setTimeout(() => {
           setTestResult(null);
           setRfidDetected(null);
@@ -578,6 +625,15 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
       clearInterval(captureIntervalRef.current);
       captureIntervalRef.current = null;
     }
+
+    // Cancel any pending recognition restart timer
+    if (recognitionRestartTimerRef.current) {
+      clearTimeout(recognitionRestartTimerRef.current);
+      recognitionRestartTimerRef.current = null;
+    }
+
+    // Reset concurrency guard so next session starts clean
+    isRecognizingRef.current = false;
     
     setIsCapturing(false);
     setTestResult(null);
@@ -1479,18 +1535,21 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
     }, 2000);
   };
 
-  // NEW: One-time face recognition for face-first flow
+  // ONE-TIME face recognition trigger — deduplicated so only ONE restart is ever pending at a time.
+  // Only cancels duplicate SCHEDULED restarts; does NOT check isRecognizingRef
+  // (because this is called FROM INSIDE testFaceRecognition before the lock releases).
   const startContinuousFaceRecognition = (videoElement) => {
-    console.log('📸 Capturing face for recognition (one time)...');
-    
-    // OPTIMIZATION: Reduced camera stabilization from 1 second to 500ms for faster recognition
-    setTimeout(() => {
+    // Cancel any already-scheduled restart timer (prevents N timers stacking up)
+    if (recognitionRestartTimerRef.current) {
+      clearTimeout(recognitionRestartTimerRef.current);
+      recognitionRestartTimerRef.current = null;
+    }
+
+    recognitionRestartTimerRef.current = setTimeout(() => {
+      recognitionRestartTimerRef.current = null;
       if (!cameraWindowRef.current || cameraWindowRef.current.closed) {
-        console.log('Camera closed, skipping face recognition');
-    return;
+        return;
       }
-      
-      console.log('📷 Capturing frame for face recognition...');
       captureFaceForRecognition(videoElement);
     }, 500);
   };
@@ -1556,6 +1615,15 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
 
   // Manual test functions removed - only RFID-triggered testing is used now
   const testFaceRecognition = async (imageBlob) => {
+    // ── CONCURRENCY GUARD ──────────────────────────────────────
+    // If a recognition request is already running, skip this one entirely.
+    // This prevents dozens of parallel chains from building up over time.
+    if (isRecognizingRef.current) {
+      return;
+    }
+    isRecognizingRef.current = true;
+    // ───────────────────────────────────────────────────────────
+
     setIsLoading(true);
     setError(null);
 
@@ -1701,6 +1769,8 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
       console.error('Recognition error:', err);
     } finally {
       setIsLoading(false);
+      // Always release the lock so the next recognition can run
+      isRecognizingRef.current = false;
     }
   };
 
@@ -1838,14 +1908,24 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
     }, 5000);
   };
 
-  // Watch testResult changes and push to queue
+  // Watch testResult changes and push to queue.
+  // We store testResult in a ref so the effect always reads the freshest value
+  // (avoids stale closure from re-renders happening between state sets).
   const prevTestResultRef = useRef(null);
+  const latestTestResultRef = useRef(null);
+  latestTestResultRef.current = testResult;
+
   useEffect(() => {
-    if (testResult && testResult !== prevTestResultRef.current) {
+    const current = latestTestResultRef.current;
+    if (current && current !== prevTestResultRef.current) {
+      // formatTestResultForRecognitionResult reads from the live closure,
+      // which is safe here since the effect runs synchronously after the render
+      // that produced the new testResult value.
       const formatted = formatTestResultForRecognitionResult();
       if (formatted) addToResultQueue(formatted);
     }
-    prevTestResultRef.current = testResult;
+    prevTestResultRef.current = current;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [testResult]);
 
   // Watch recognition prop (WebSocket) and push to queue

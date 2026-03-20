@@ -1,0 +1,3 @@
+-add visitor data
+-spoofing using phone detection in facial
+-...

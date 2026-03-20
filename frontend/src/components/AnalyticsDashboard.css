@@ -123,7 +123,7 @@
   padding: 30px;
   border-radius: 10px;
   width: 1600px;
-  height: 320px;
+  min-height: 320px;
   margin-top: 65px;
   display: flex;
   flex-direction: column;
@@ -133,6 +133,35 @@
   border: 1px solid #cbd5e1;
   flex-grow: 1;
   position: relative;
+}
+
+/* Queue layout: up to 3 cards side by side */
+.result-queue {
+  display: flex;
+  flex-direction: row;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 24px;
+  width: 100%;
+  padding: 10px 0;
+}
+
+.result-queue-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  animation: fadeSlideIn 0.4s ease-out;
+}
+
+@keyframes fadeSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(15px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 .face-scan-indicator {

@@ -41,6 +41,10 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
   
   const [showRegistrationSuccess, setShowRegistrationSuccess] = useState(false);
   
+  // Queue of last 3 recognition results
+  const [resultQueue, setResultQueue] = useState([]);
+  const resultQueueTimersRef = useRef({});
+
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const streamRef = useRef(null);
@@ -402,7 +406,7 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
     const faceResult = window.faceRecognitionResult;
     
     if (!faceResult) {
-      updateCameraStatus('⚠️ Please show your face first, then scan ID', false);
+      updateCameraStatus('Please show your face first, then scan ID', 'error');
       return;
     }
     
@@ -415,7 +419,7 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
         }
         
         try {
-          updateCameraStatus('⏳ Logging attendance...');
+          updateCameraStatus('Logging attendance...', 'waiting');
           
           if (cameraWindowRef.current && !cameraWindowRef.current.closed) {
             const video = cameraWindowRef.current.document.getElementById('cameraVideo');
@@ -451,7 +455,7 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
                   isRFIDMode: true
                 });
                 
-                updateCameraStatus('✅ SUCCESS - Match confirmed!');
+                updateCameraStatus('SUCCESS - Match confirmed!', 'success');
                 
                 setTimeout(() => {
                   fetchCurrentStats();
@@ -464,13 +468,13 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
                   setFaceScanned(false);
                   setScannedUserName('');
                   window.faceRecognitionResult = null;
-                  updateCameraStatus('📸 Ready for next person - Show your face to the camera');
-                }, 1000);
+                  updateCameraStatus('Ready for next person - Show your face to the camera');
+                }, 5000);
               }, 'image/jpeg');
             }
           }
         } catch (error) {
-          updateCameraStatus('❌ Error logging attendance', false);
+          updateCameraStatus('Error logging attendance', 'error');
         }
         
         setTimeout(() => {
@@ -481,7 +485,7 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
           setFaceScanned(false);
           setScannedUserName('');
           
-          updateCameraStatus('📸 Ready for next person - Show your face to the camera');
+          updateCameraStatus('Ready for next person - Show your face to the camera');
           
           if (cameraWindowRef.current && !cameraWindowRef.current.closed) {
             const video = cameraWindowRef.current.document.getElementById('cameraVideo');
@@ -489,7 +493,7 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
               startContinuousFaceRecognition(video);
             }
           }
-        }, 1500);
+        }, 5000);
       } else {
         
         if (faceTimeoutRef.current) {
@@ -520,7 +524,7 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
           isRFIDMode: true
         });
         
-        updateCameraStatus('❌ MISMATCH - Face and ID do not match!');
+        updateCameraStatus('MISMATCH - Face and ID do not match!', 'error');
         
         setTimeout(() => {
           fetchCurrentStats();
@@ -534,7 +538,7 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
           setFaceScanned(false);
           setScannedUserName('');
           
-          updateCameraStatus('📸 Ready for next person - Show your face to the camera');
+          updateCameraStatus('Ready for next person - Show your face to the camera');
           
           if (cameraWindowRef.current && !cameraWindowRef.current.closed) {
             const video = cameraWindowRef.current.document.getElementById('cameraVideo');
@@ -542,10 +546,10 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
               startContinuousFaceRecognition(video);
             }
           }
-        }, 1500);
+        }, 5000);
       }
     } else {
-      updateCameraStatus('⚠️ Error - Please try again', false);
+      updateCameraStatus('Error - Please try again', 'error');
     }
   };
 
@@ -638,7 +642,7 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
       console.log('Camera access granted for RFID preview');
       
       // Open camera in separate window (preview mode)
-      const cameraWindow = window.open('', 'cameraWindow', 'width=500,height=450,resizable=yes,scrollbars=no');
+      const cameraWindow = window.open('', 'cameraWindow', 'width=520,height=580,resizable=yes,scrollbars=no');
       
       if (!cameraWindow) {
         throw new Error('Popup blocked. Please allow popups for this site.');
@@ -654,62 +658,231 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
         <!DOCTYPE html>
         <html>
         <head>
-          <title>RFID Scanner - Camera Preview</title>
+          <title>Live View</title>
+          <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
           <style>
+            * { margin: 0; padding: 0; box-sizing: border-box; }
             body { 
-              font-family: Arial, sans-serif; 
+              font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; 
               margin: 0; 
-              padding: 20px; 
-              background: #f5f5f5;
-              text-align: center;
+              padding: 0; 
+              background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+              min-height: 100vh;
+              display: flex;
+              align-items: center;
+              justify-content: center;
             }
             .container {
-              background: white;
-              border-radius: 10px;
-              padding: 20px;
-              box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+              width: 100%;
+              max-width: 480px;
+              margin: 16px;
             }
+            .card {
+              background: rgba(255, 255, 255, 0.05);
+              backdrop-filter: blur(20px);
+              border: 1px solid rgba(255, 255, 255, 0.1);
+              border-radius: 20px;
+              padding: 24px;
+              text-align: center;
+            }
+            .header {
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              gap: 10px;
+              margin-bottom: 20px;
+            }
+            .header-icon {
+              width: 36px;
+              height: 36px;
+              background: linear-gradient(135deg, #3b82f6, #8b5cf6);
+              border-radius: 10px;
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              font-size: 18px;
+            }
+            .header h3 {
+              color: #f1f5f9;
+              font-size: 16px;
+              font-weight: 600;
+              letter-spacing: -0.3px;
+            }
+            .video-wrapper {
+              position: relative;
+              border-radius: 14px;
+              overflow: hidden;
+              margin-bottom: 16px;
+              border: 2px solid rgba(59, 130, 246, 0.3);
+              box-shadow: 0 0 30px rgba(59, 130, 246, 0.1);
+            }
+            .video-wrapper::before {
+              content: '';
+              position: absolute;
+              top: 0; left: 0; right: 0; bottom: 0;
+              border-radius: 12px;
+              border: 2px solid transparent;
+              background: linear-gradient(135deg, rgba(59,130,246,0.4), rgba(139,92,246,0.4)) border-box;
+              -webkit-mask: linear-gradient(#fff 0 0) padding-box, linear-gradient(#fff 0 0);
+              -webkit-mask-composite: xor;
+              mask-composite: exclude;
+              pointer-events: none;
+              z-index: 2;
+            }
+            .scan-line {
+              position: absolute;
+              top: 0;
+              left: 0;
+              right: 0;
+              height: 3px;
+              background: linear-gradient(90deg, transparent, #3b82f6, transparent);
+              z-index: 3;
+              animation: scanLine 2.5s ease-in-out infinite;
+            }
+            @keyframes scanLine {
+              0% { top: 0; opacity: 0; }
+              10% { opacity: 1; }
+              90% { opacity: 1; }
+              100% { top: 100%; opacity: 0; }
+            }
+            .corner-bracket {
+              position: absolute;
+              width: 24px;
+              height: 24px;
+              z-index: 3;
+            }
+            .corner-bracket::before, .corner-bracket::after {
+              content: '';
+              position: absolute;
+              background: #3b82f6;
+              border-radius: 2px;
+            }
+            .corner-bracket.tl { top: 8px; left: 8px; }
+            .corner-bracket.tr { top: 8px; right: 8px; }
+            .corner-bracket.bl { bottom: 8px; left: 8px; }
+            .corner-bracket.br { bottom: 8px; right: 8px; }
+            .corner-bracket.tl::before, .corner-bracket.bl::before { left: 0; width: 24px; height: 3px; }
+            .corner-bracket.tr::before, .corner-bracket.br::before { right: 0; width: 24px; height: 3px; }
+            .corner-bracket.tl::after, .corner-bracket.tr::after { top: 0; width: 3px; height: 24px; }
+            .corner-bracket.bl::after, .corner-bracket.br::after { bottom: 0; width: 3px; height: 24px; }
+            .corner-bracket.tl::before { left: 0; }
+            .corner-bracket.tl::after { left: 0; }
+            .corner-bracket.tr::before { right: 0; }
+            .corner-bracket.tr::after { right: 0; }
+            .corner-bracket.bl::before { left: 0; }
+            .corner-bracket.bl::after { left: 0; }
+            .corner-bracket.br::before { right: 0; }
+            .corner-bracket.br::after { right: 0; }
             video {
               width: 100%;
-              max-width: 400px;
               height: auto;
-              border-radius: 8px;
-              margin: 10px 0;
+              display: block;
+              border-radius: 12px;
             }
-            .btn-danger {
-              background: #dc3545;
+            .live-badge {
+              position: absolute;
+              top: 12px;
+              left: 12px;
+              background: rgba(239, 68, 68, 0.9);
               color: white;
-              border: none;
-              padding: 10px 20px;
-              border-radius: 5px;
-              cursor: pointer;
-              font-size: 14px;
+              font-size: 11px;
+              font-weight: 600;
+              padding: 4px 10px;
+              border-radius: 20px;
+              display: flex;
+              align-items: center;
+              gap: 5px;
+              z-index: 4;
+              letter-spacing: 0.5px;
             }
-            .btn-danger:hover {
-              background: #c82333;
+            .live-dot {
+              width: 6px;
+              height: 6px;
+              background: white;
+              border-radius: 50%;
+              animation: pulse 1.5s ease-in-out infinite;
+            }
+            @keyframes pulse {
+              0%, 100% { opacity: 1; }
+              50% { opacity: 0.3; }
             }
             .status {
-              margin: 10px 0;
-              padding: 10px;
-              border-radius: 5px;
-              background: #e3f2fd;
-              color: #1976d2;
+              margin: 0 0 16px 0;
+              padding: 12px 16px;
+              border-radius: 12px;
+              background: rgba(59, 130, 246, 0.1);
+              border: 1px solid rgba(59, 130, 246, 0.2);
+              color: #93c5fd;
+              font-size: 13px;
+              font-weight: 500;
+              transition: all 0.3s ease;
             }
-            .waiting {
-              background: #fff3cd;
-              color: #856404;
+            .status p {
+              margin: 0;
+            }
+            .status.waiting {
+              background: rgba(234, 179, 8, 0.1);
+              border-color: rgba(234, 179, 8, 0.25);
+              color: #fde047;
+            }
+            .status.success {
+              background: rgba(34, 197, 94, 0.15);
+              border-color: rgba(34, 197, 94, 0.3);
+              color: #4ade80;
+            }
+            .status.error {
+              background: rgba(239, 68, 68, 0.1);
+              border-color: rgba(239, 68, 68, 0.25);
+              color: #fca5a5;
+            }
+            .btn-close {
+              background: rgba(239, 68, 68, 0.15);
+              color: #fca5a5;
+              border: 1px solid rgba(239, 68, 68, 0.25);
+              padding: 10px 28px;
+              border-radius: 10px;
+              cursor: pointer;
+              font-size: 13px;
+              font-weight: 600;
+              font-family: inherit;
+              transition: all 0.2s ease;
+              letter-spacing: 0.3px;
+            }
+            .btn-close:hover {
+              background: rgba(239, 68, 68, 0.25);
+              border-color: rgba(239, 68, 68, 0.4);
+              color: #fecaca;
+              transform: translateY(-1px);
+            }
+            .footer {
+              margin-top: 16px;
+              font-size: 11px;
+              color: rgba(148, 163, 184, 0.6);
+              letter-spacing: 0.3px;
             }
           </style>
         </head>
         <body>
           <div class="container">
-            <h3> Please look at the camera</h3>
-            <video id="cameraVideo" autoplay playsInline muted></video>
-            <div class="controls">
-              <button id="closeBtn" class="btn-danger">❌ Close</button>
-            </div>
-            <div class="status">
-              <p>📸 Recognizing face... Show your face to the camera</p>
+            <div class="card">
+              <div class="header">
+                <div class="header-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></div>
+                <h3>Live View Please Look at The Camera</h3>
+              </div>
+              <div class="video-wrapper">
+                <div class="scan-line"></div>
+                <div class="corner-bracket tl"></div>
+                <div class="corner-bracket tr"></div>
+                <div class="corner-bracket bl"></div>
+                <div class="corner-bracket br"></div>
+                <div class="live-badge"><div class="live-dot"></div>LIVE</div>
+                <video id="cameraVideo" autoplay playsInline muted></video>
+              </div>
+              <div class="status">
+                <p>Recognizing face... Please look at the camera</p>
+              </div>
+              <button id="closeBtn" class="btn-close">Close Scanner</button>
+              <div class="footer">Secure Face Recognition System</div>
             </div>
           </div>
         </body>
@@ -944,21 +1117,21 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
           
           // Clear RFID mode and result after successful verification
           if (result.status === 'SUCCESS') {
-            // SPEED OPTIMIZATION: Auto-clear after 1 second to prepare for next user
+            // Auto-clear after 5 seconds to prepare for next user
             setTimeout(() => {
               setIsRFIDMode(false);
               setRfidDetected(null);
               setRfidUser(null);
               setSelectedUserId('');
-              setTestResult(null); // Clear the recognition result after 1 second
-              console.log('🔄 Cleared result - Ready for next user');
-            }, 1000);
+              setTestResult(null);
+              console.log('Cleared result - Ready for next user');
+            }, 5000);
           } else {
-            // For failed attempts, clear after 1 second
+            // For failed attempts, clear after 5 seconds
             setTimeout(() => {
               setTestResult(null);
-              console.log('🔄 Cleared failed result - Ready for next user');
-            }, 1000);
+              console.log('Cleared failed result - Ready for next user');
+            }, 5000);
           }
           
           // Update stats
@@ -1337,12 +1510,18 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
     console.log('Face presence monitoring: Relying on timeout mechanism');
   };
   
-  const updateCameraStatus = (message, isWaiting = false) => {
+  const updateCameraStatus = (message, variant = 'default') => {
     if (!cameraWindowRef.current || cameraWindowRef.current.closed) return;
     
     const statusDiv = cameraWindowRef.current.document.querySelector('.status');
     if (statusDiv) {
-      statusDiv.className = isWaiting ? 'status waiting' : 'status';
+      const classMap = {
+        'default': 'status',
+        'waiting': 'status waiting',
+        'success': 'status success',
+        'error': 'status error'
+      };
+      statusDiv.className = classMap[variant] || 'status';
       statusDiv.innerHTML = `<p>${message}</p>`;
     }
   };
@@ -1351,7 +1530,7 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
     if (!videoElement) return;
     
     console.log('📸 Capturing face frame...');
-    updateCameraStatus('📸 Processing face...');
+    updateCameraStatus('Processing face...');
     
     // Create canvas to capture frame
     const canvas = document.createElement('canvas');
@@ -1398,7 +1577,7 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
       
       if (result.status === 'SUCCESS' || result.user) {
         const userName = result.user ? result.user.full_name : 'User';
-        updateCameraStatus(`✅ Face recognized: ${userName} - Now tap your ID card!`, true);
+        updateCameraStatus(`Face recognized: ${userName} - Now tap your ID card!`, 'success');
         
         // Update last face detection time
         lastFaceTimeRef.current = Date.now();
@@ -1422,7 +1601,7 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
           window.faceRecognitionResult = null;
           setFaceScanned(false);
           setScannedUserName('');
-          updateCameraStatus('📸 Ready for next person - Show your face to the camera');
+          updateCameraStatus('Ready for next person - Show your face to the camera');
           
           // Start face recognition again for next person
           if (cameraWindowRef.current && !cameraWindowRef.current.closed) {
@@ -1431,14 +1610,14 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
               startContinuousFaceRecognition(video);
             }
           }
-        }, 5000); // 5 seconds timeout
+        }, 2000); // 2 seconds timeout - fast scanning
         
         // NEW: Start checking if face moves away (no face detected for 2 seconds)
         startNoFaceDetectionCheck();
       } else if (result.status === 'FAIL_NO_FACE') {
         // Directly go to ready status, no intermediate error message
         // Note: Not a failed scan - just no face detected (not a security issue)
-        updateCameraStatus('📸 Ready for next person...');
+        updateCameraStatus('Ready for next person...');
         // Start new cycle immediately
         if (cameraWindowRef.current && !cameraWindowRef.current.closed) {
           const video = cameraWindowRef.current.document.getElementById('cameraVideo');
@@ -1448,10 +1627,10 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
         }
       } else if (result.status === 'FAIL_MULTIPLE_FACES') {
         // Multiple faces detected - just show warning in camera status, no failed result card
-        updateCameraStatus('⚠️ Multiple faces detected - Only one person at a time please');
+        updateCameraStatus('Multiple faces detected - Only one person at a time please', 'error');
         // Start new cycle after 2 seconds
         setTimeout(() => {
-          updateCameraStatus('📸 Ready for next person...');
+          updateCameraStatus('Ready for next person...');
           if (cameraWindowRef.current && !cameraWindowRef.current.closed) {
             const video = cameraWindowRef.current.document.getElementById('cameraVideo');
             if (video) {
@@ -1460,7 +1639,7 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
           }
         }, 2000);
       } else if (result.status === 'FAIL_FACE_NOT_RECOGNIZED') {
-        updateCameraStatus('❌ Face not recognized - Not in database', false);
+        updateCameraStatus('Face not recognized - Not in database', 'error');
         
         // Show failed result in the result area
         setTestResult({
@@ -1472,23 +1651,23 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
         // Refresh failed scans stats
         fetchCurrentStats();
         
-        // SPEED OPTIMIZATION: Clear result and start new cycle after 1 second
+        // Clear result and start new cycle after 5 seconds
         setTimeout(() => {
           setTestResult(null);
-          updateCameraStatus('📸 Ready - Show your face to the camera');
-          console.log('🔄 Cleared failed result - Ready for next scan');
+          updateCameraStatus('Ready - Show your face to the camera');
+          console.log('Cleared failed result - Ready for next scan');
           if (cameraWindowRef.current && !cameraWindowRef.current.closed) {
             const video = cameraWindowRef.current.document.getElementById('cameraVideo');
             if (video) {
               startContinuousFaceRecognition(video);
             }
           }
-        }, 1000);
+        }, 5000);
       } else if (result.status === 'FAIL_SPOOFING_DETECTED') {
         // IMPORTANT: During continuous scanning, liveness failures are often false positives
         // (bad lighting, motion blur, etc.) - DON'T show error card, just silently retry
         // Only log spoofing if it's a confirmed identity attempt (with ID scan)
-        updateCameraStatus('📸 Scanning... Show your face clearly');
+        updateCameraStatus('Scanning... Show your face clearly');
         
         // DON'T set testResult - no error card for liveness check during scanning
         // Just continue scanning for next frame
@@ -1500,7 +1679,7 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
         }
       } else {
         // Unknown status - silently retry
-        updateCameraStatus('📸 Ready - Show your face to the camera');
+        updateCameraStatus('Ready - Show your face to the camera');
         if (cameraWindowRef.current && !cameraWindowRef.current.closed) {
           const video = cameraWindowRef.current.document.getElementById('cameraVideo');
           if (video) {
@@ -1518,7 +1697,7 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
       // Don't set testResult here - it will be set after ID scan confirmation
     } catch (err) {
       setError('Error testing face recognition');
-      updateCameraStatus('❌ Error processing face - Please try again', false);
+      updateCameraStatus('Error processing face - Please try again', 'error');
       console.error('Recognition error:', err);
     } finally {
       setIsLoading(false);
@@ -1643,6 +1822,47 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
         };
     }
   };
+
+  // --- Result Queue: Show last 3 scan results as cards ---
+  const addToResultQueue = (result) => {
+    if (!result || !result.full_name) return;
+    const id = Date.now() + Math.random();
+    setResultQueue(prev => {
+      const updated = [...prev, { ...result, _queueId: id }];
+      return updated.slice(-3); // Keep only last 3
+    });
+    // Auto-remove this entry after 5 seconds
+    resultQueueTimersRef.current[id] = setTimeout(() => {
+      setResultQueue(prev => prev.filter(r => r._queueId !== id));
+      delete resultQueueTimersRef.current[id];
+    }, 5000);
+  };
+
+  // Watch testResult changes and push to queue
+  const prevTestResultRef = useRef(null);
+  useEffect(() => {
+    if (testResult && testResult !== prevTestResultRef.current) {
+      const formatted = formatTestResultForRecognitionResult();
+      if (formatted) addToResultQueue(formatted);
+    }
+    prevTestResultRef.current = testResult;
+  }, [testResult]);
+
+  // Watch recognition prop (WebSocket) and push to queue
+  const prevRecognitionRef = useRef(null);
+  useEffect(() => {
+    if (recognition && recognition !== prevRecognitionRef.current) {
+      addToResultQueue(recognition);
+    }
+    prevRecognitionRef.current = recognition;
+  }, [recognition]);
+
+  // Cleanup queue timers on unmount
+  useEffect(() => {
+    return () => {
+      Object.values(resultQueueTimersRef.current).forEach(clearTimeout);
+    };
+  }, []);
 
   const onExport = async (exportType = 'both') => {
     console.log(`Export button clicked! Type: ${exportType}`);
@@ -1785,13 +2005,17 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
         <div className="result-area">
           {faceScanned && !testResult && (
             <div className="face-scan-indicator">
-              ✓ Face scanned: {scannedUserName} - Waiting for ID...
+              Face scanned: {scannedUserName} - Waiting for ID...
             </div>
           )}
-          {testResult ? (
-            <RecognitionResult recognition={formatTestResultForRecognitionResult()} />
-          ) : recognition ? (
-            <RecognitionResult recognition={recognition} />
+          {resultQueue.length > 0 ? (
+            <div className="result-queue">
+              {resultQueue.map((item) => (
+                <div key={item._queueId} className="result-queue-item">
+                  <RecognitionResult recognition={item} />
+                </div>
+              ))}
+            </div>
           ) : (
             <div className="waiting-for-scan">
               <p>Waiting for the scan result...</p>

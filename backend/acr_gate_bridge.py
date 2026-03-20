@@ -14,13 +14,13 @@ import sys
 
 # Configuration
 BACKEND_URL = "http://localhost:8000"
-ARDUINO_PORT = "/dev/cu.usbserial-140"  # Update if needed
+ARDUINO_PORT = "/dev/cu.usbserial-140" 
 ARDUINO_BAUDRATE = 115200
 
 def log(message):
     """Print with timestamp"""
     timestamp = time.strftime("%H:%M:%S")
-    print(f"[{timestamp}] {message}", flush=True)  # Force immediate output
+    print(f"[{timestamp}] {message}", flush=True)  
 
 def find_arduino_port():
     """Auto-detect Arduino port"""

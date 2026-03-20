@@ -12,6 +12,9 @@ node_modules/
 .idea/
 .DS_Store
 
+# Environment variables
+.env
+
 # Build artifacts
 frontend/build/
 dist/

@@ -1,12 +1,12 @@
 /* Styles for the RecognitionResult component */
 
 .result-status {
-  font-size: 38px;
-  font-weight: 650;
+  font-size: 16px;
+  font-weight: 700;
   letter-spacing: 0.5px;
   text-align: center;
-  margin-bottom: 1px;
-  transform: translateY(-99px);
+  margin-bottom: 6px;
+  text-transform: uppercase;
 }
 
 .result-status.success {
@@ -18,8 +18,6 @@
 }
 
 .student-box {
-  width: 650px;
-  height: 700px;
   background-color: white;
   padding: 0;
   border-radius: 8px;
@@ -27,7 +25,6 @@
   width: 260px;
   text-align: left;
   border: 1px solid #e5e7eb;
-  transform: translateY(-50px);
   overflow: hidden;
 }
 

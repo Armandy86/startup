@@ -1,156 +1,133 @@
-/*
- * Face Recognition Attendance System - Arduino Integration
- * Hardware: Arduino Uno + RC522 RFID + SG90 Servo
- */
-
 #include <SPI.h>
 #include <MFRC522.h>
 #include <Servo.h>
+#include <U8g2lib.h>
+#include <Wire.h>
+#include <math.h>
 
-// Pin definitions - FIXED PIN CONFLICTS!
-#define RST_PIN         8    // Changed from 9 to avoid servo conflict
+// -------------------- OLED Setup --------------------
+U8G2_SH1106_128X64_NONAME_1_HW_I2C u8g2(U8G2_R0); // Page buffer mode
+float t = 0;  // animation time
+unsigned long lastOLEDUpdate = 0;
+const unsigned long OLED_INTERVAL = 30;  // ms between frames
+
+// -------------------- RFID + Servo Setup --------------------
+#define RST_PIN         8
 #define SS_PIN          10
-#define SERVO_PIN       9    // Your servo pin
-#define LED_RED         4    // CHANGED! Red LED (was 11, conflicts with RFID MOSI)
-#define LED_GREEN       5    // CHANGED! Green LED (was 12, conflicts with RFID MISO)
-#define BUTTON_PIN      7    // Your button pin (optional)
+#define SERVO_PIN       9
+#define LED_RED         4
+#define LED_GREEN       5
+#define BUTTON_PIN      7
 
-// Servo positions - MATCHED TO YOUR CODE
-#define SERVO_CLOSED    90   // Gate closed position (90°) - matches your code
-#define SERVO_OPEN      0    // Gate open position (0°) - matches your code
+#define SERVO_CLOSED    90
+#define SERVO_OPEN      0
 
-// Timing constants
-#define GATE_OPEN_TIME  1500  // Keep gate open for 3 seconds
-#define CARD_COOLDOWN   1000  // Prevent reading same card multiple times (FASTER!)
+#define GATE_OPEN_TIME  1500
+#define CARD_COOLDOWN   1000
 
-// Initialize components
 MFRC522 rfid(SS_PIN, RST_PIN);
 Servo gateServo;
 
-// State variables
 String lastCardUID = "";
 unsigned long lastCardTime = 0;
 bool gateOpen = false;
 unsigned long gateOpenTime = 0;
 
 void setup() {
-  // Initialize Serial communication with PC
   Serial.begin(115200);
-  while (!Serial); // Wait for serial port to connect
-  
-  Serial.println("=== Arduino Face Recognition Gate ===");
-  Serial.println("Initializing...");
-  
-  // Initialize SPI and RFID
+  while (!Serial);
+
+  // RFID & Servo
   SPI.begin();
   rfid.PCD_Init();
-  
-  // Initialize Servo
   gateServo.attach(SERVO_PIN);
   gateServo.write(SERVO_CLOSED);
-  
-  // Initialize LED pins - YOUR SETUP
+
   pinMode(LED_RED, OUTPUT);
   pinMode(LED_GREEN, OUTPUT);
-  pinMode(BUTTON_PIN, INPUT_PULLUP);  // Button with internal pull-up
-  
-  // Set initial LED state - Gate closed
-  // Force both off first, then set correct state
-  digitalWrite(LED_RED, LOW);
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+
+  digitalWrite(LED_RED, HIGH);
   digitalWrite(LED_GREEN, LOW);
-  delay(100);  // Wait for both to be off
-  
-  digitalWrite(LED_RED, HIGH);    // Red LED on (gate closed)
-  digitalWrite(LED_GREEN, LOW);   // Green LED off (make sure!)
-  
-  Serial.println("Initial LED state: Red ON, Green OFF");
-  
-  Serial.println("System Ready!");
-  Serial.println("Waiting for RFID cards...");
-  Serial.println("---");
+
+  // OLED
+  u8g2.begin();
+
+  Serial.println("=== System Ready ===");
 }
 
+// -------------------- Main Loop --------------------
 void loop() {
-  // Check for serial commands from PC
+  unsigned long currentMillis = millis();
+
+  // 1️⃣ Update OLED (non-blocking)
+  if (currentMillis - lastOLEDUpdate >= OLED_INTERVAL) {
+    lastOLEDUpdate = currentMillis;
+    updateOLED();
+  }
+
+  // 2️⃣ RFID + Gate logic
   checkSerialCommands();
-  
-  // Check if gate should be closed
   checkGateTimer();
-  
-  // Look for new RFID cards
+
   if (rfid.PICC_IsNewCardPresent() && rfid.PICC_ReadCardSerial()) {
-    // Check cooldown to prevent multiple reads
-    if (millis() - lastCardTime > CARD_COOLDOWN) {
+    if (currentMillis - lastCardTime > CARD_COOLDOWN) {
       String cardUID = getCardUID();
-      
-      // Only process if it's a different card or cooldown has passed
-      if (cardUID != lastCardUID || (millis() - lastCardTime) > CARD_COOLDOWN) {
+      if (cardUID != lastCardUID || (currentMillis - lastCardTime) > CARD_COOLDOWN) {
         lastCardUID = cardUID;
-        lastCardTime = millis();
-        
-        // Send card UID to PC via Serial
+        lastCardTime = currentMillis;
+
         Serial.print("RFID:");
         Serial.println(cardUID);
-        
-        // Visual feedback - card detected (quick green blink)
         blinkLED(LED_GREEN, 2, 100);
       }
     }
-    
-    // Halt PICC and stop encryption
     rfid.PICC_HaltA();
     rfid.PCD_StopCrypto1();
   }
 }
 
-/**
- * Get RFID Card UID as hex string
- */
+// -------------------- OLED Animation --------------------
+void updateOLED() {
+  t += 0.2;  // advance time
+
+  u8g2.firstPage();
+  do {
+    // Trippy sine + cosine waves
+    for (int x = 0; x < 128; x++) {
+      float y1 = 32 + 20 * sin((x * 0.15) + t);
+      float y2 = 32 + 20 * cos((x * 0.10) + t*1.3);
+      u8g2.drawPixel(x, (int)y1);
+      u8g2.drawPixel(x, (int)y1 + 1);
+      u8g2.drawPixel(x, (int)y2);
+    }
+    // Moving text
+    u8g2.setFont(u8g2_font_ncenB08_tr);
+    u8g2.drawStr(20 + (int)(30*sin(t*0.5)), 10, "HUMBA SA KALAHA");
+  } while (u8g2.nextPage());
+}
+
+// -------------------- RFID / Gate Functions --------------------
 String getCardUID() {
   String uid = "";
   for (byte i = 0; i < rfid.uid.size; i++) {
-    if (rfid.uid.uidByte[i] < 0x10) {
-      uid += "0";
-    }
+    if (rfid.uid.uidByte[i] < 0x10) uid += "0";
     uid += String(rfid.uid.uidByte[i], HEX);
   }
   uid.toUpperCase();
   return uid;
 }
 
-/**
- * Check for commands from PC via Serial
- * Commands:
- *   OPEN_GATE    - Open the servo gate
- *   CLOSE_GATE   - Close the servo gate
- *   SUCCESS      - Visual success feedback
- *   FAIL         - Visual failure feedback
- *   PING         - Connection test
- *   STATUS       - Get current status
- */
 void checkSerialCommands() {
   if (Serial.available() > 0) {
     String command = Serial.readStringUntil('\n');
     command.trim();
-    
-    if (command == "OPEN_GATE") {
-      openGate();
-    } 
-    else if (command == "CLOSE_GATE") {
-      closeGate();
-    }
-    else if (command == "SUCCESS") {
-      showSuccess();
-    }
-    else if (command == "FAIL") {
-      showFail();
-    }
-    else if (command == "PING") {
-      Serial.println("PONG");
-    }
-    else if (command == "STATUS") {
-      sendStatus();
-    }
+    if (command == "OPEN_GATE") openGate();
+    else if (command == "CLOSE_GATE") closeGate();
+    else if (command == "SUCCESS") showSuccess();
+    else if (command == "FAIL") showFail();
+    else if (command == "PING") Serial.println("PONG");
+    else if (command == "STATUS") sendStatus();
     else {
       Serial.print("UNKNOWN_COMMAND:");
       Serial.println(command);
@@ -158,131 +135,49 @@ void checkSerialCommands() {
   }
 }
 
-/**
- * Open the gate servo
- */
 void openGate() {
-  Serial.println("ACK:OPENING_GATE");
-  Serial.println("DEBUG: Turning RED OFF...");
-  
-  // Visual feedback FIRST - YOUR LED SETUP (INSTANT RESPONSE!)
-  // IMPORTANT: Turn OFF red BEFORE turning ON green (never both ON!)
-  digitalWrite(LED_RED, LOW);      // Red LED OFF first
-  Serial.println("DEBUG: Red is now OFF");
-  
-  delay(50);                       // Longer delay to ensure red is off
-  
-  Serial.println("DEBUG: Turning GREEN ON...");
-  digitalWrite(LED_GREEN, HIGH);   // Green LED ON when gate opens
-  Serial.println("DEBUG: Green is now ON");
-  Serial.println("LED STATE: Red=OFF, Green=ON");
-  
-  // Then move servo
-  gateServo.write(SERVO_OPEN);  // 0° - Gate open
+  digitalWrite(LED_RED, LOW);
+  digitalWrite(LED_GREEN, HIGH);
+  gateServo.write(SERVO_OPEN);
   gateOpen = true;
   gateOpenTime = millis();
-  
-  Serial.println("STATUS:GATE_OPEN");
 }
 
-/**
- * Close the gate servo
- */
 void closeGate() {
-  Serial.println("ACK:CLOSING_GATE");
-  Serial.println("DEBUG: Turning GREEN OFF...");
-  
-  // Visual feedback FIRST - YOUR LED SETUP (INSTANT RESPONSE!)
-  // IMPORTANT: Turn OFF green BEFORE turning ON red (never both ON!)
-  digitalWrite(LED_GREEN, LOW);    // Green LED OFF first
-  Serial.println("DEBUG: Green is now OFF");
-  
-  delay(50);                       // Longer delay to ensure green is off
-  
-  Serial.println("DEBUG: Turning RED ON...");
-  digitalWrite(LED_RED, HIGH);     // Red LED ON when gate closed
-  Serial.println("DEBUG: Red is now ON");
-  Serial.println("LED STATE: Red=ON, Green=OFF");
-  
-  // Then move servo
-  gateServo.write(SERVO_CLOSED);  // 90° - Gate closed
-  gateOpen = false;
-  
-  Serial.println("STATUS:GATE_CLOSED");
-}
-
-/**
- * Check if gate should auto-close
- */
-void checkGateTimer() {
-  if (gateOpen && (millis() - gateOpenTime > GATE_OPEN_TIME)) {
-    closeGate();
-  }
-}
-
-/**
- * Show success feedback (green LED) - Just trigger gate open!
- */
-void showSuccess() {
-  Serial.println("ACK:SUCCESS_FEEDBACK");
-  // Just open the gate - it will handle LED properly
-  openGate();
-}
-
-/**
- * Show failure feedback (red LED) - Blink and keep closed
- */
-void showFail() {
-  Serial.println("ACK:FAIL_FEEDBACK");
-  Serial.println("DEBUG: Starting FAIL sequence - Red LED will blink 3 times");
-  
-  // Make sure green is OFF, red stays ON
-  digitalWrite(LED_GREEN, LOW);   // Green LED OFF
-  digitalWrite(LED_RED, LOW);     // Turn off for blinking
-  Serial.println("DEBUG: Both LEDs OFF, starting blinks...");
-  
-  // Blink red LED 3 times - FASTER (150ms)
-  for (int i = 0; i < 3; i++) {
-    Serial.print("DEBUG: Blink ");
-    Serial.print(i + 1);
-    Serial.println(" - RED ON");
-    digitalWrite(LED_RED, HIGH);
-    delay(150);
-    
-    Serial.println("DEBUG: RED OFF");
-    digitalWrite(LED_RED, LOW);
-    delay(150);
-  }
-  
-  // Keep red ON (gate stays closed)
-  Serial.println("DEBUG: Blinks complete - RED stays ON");
-  digitalWrite(LED_RED, HIGH);
   digitalWrite(LED_GREEN, LOW);
-  Serial.println("LED STATE: Red=ON (steady), Green=OFF");
+  digitalWrite(LED_RED, HIGH);
+  gateServo.write(SERVO_CLOSED);
+  gateOpen = false;
 }
 
-/**
- * Blink an LED
- */
-void blinkLED(int pin, int times, int delayMs) {
-  for (int i = 0; i < times; i++) {
-    digitalWrite(pin, HIGH);
-    delay(delayMs);
-    digitalWrite(pin, LOW);
-    delay(delayMs);
+void checkGateTimer() {
+  if (gateOpen && (millis() - gateOpenTime > GATE_OPEN_TIME)) closeGate();
+}
+
+void showSuccess() { openGate(); }
+
+void showFail() {
+  digitalWrite(LED_GREEN, LOW);
+  for (int i=0;i<3;i++){
+    digitalWrite(LED_RED,HIGH); delay(150);
+    digitalWrite(LED_RED,LOW); delay(150);
+  }
+  digitalWrite(LED_RED,HIGH);
+}
+
+void blinkLED(int pin,int times,int delayMs){
+  for(int i=0;i<times;i++){
+    digitalWrite(pin,HIGH); delay(delayMs);
+    digitalWrite(pin,LOW); delay(delayMs);
   }
 }
 
-/**
- * Send current status to PC
- */
-void sendStatus() {
+void sendStatus(){
   Serial.print("STATUS:");
   Serial.print("GATE=");
-  Serial.print(gateOpen ? "OPEN" : "CLOSED");
+  Serial.print(gateOpen?"OPEN":"CLOSED");
   Serial.print(",LAST_CARD=");
   Serial.print(lastCardUID);
   Serial.print(",UPTIME=");
-  Serial.println(millis() / 1000);
+  Serial.println(millis()/1000);
 }
-

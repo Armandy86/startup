@@ -1869,7 +1869,7 @@ def recognition_thread_worker(loop: asyncio.AbstractEventLoop, websocket: WebSoc
     print("THREAD INFO: Camera opened. Starting recognition loop.")
     
     last_scan_times = {}
-    COOLDOWN_SECONDS = 5
+    COOLDOWN_SECONDS = 2
     
     # Add 3-second delay before first scan
     print("THREAD INFO: Waiting 3 seconds before starting face recognition scanning...")

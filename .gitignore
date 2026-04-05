@@ -1,6 +1,7 @@
 # Python virtual environment
 .venv/
 venv/
+.doc_venv/
 *.pyc
 __pycache__/
 

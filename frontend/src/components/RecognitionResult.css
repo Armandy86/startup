@@ -138,3 +138,33 @@
   margin: 0;
   font-weight: 500;
 }
+
+/* ── Visitor card ────────────────────────────────────── */
+.result-status.visitor-status {
+  color: #f59e0b;
+}
+
+.student-box.visitor-card {
+  border-color: #fbbf24;
+  box-shadow: 0 2px 12px rgba(245, 158, 11, 0.18);
+}
+
+.student-box.visitor-card img {
+  border-radius: 8px 8px 0 0;
+  filter: brightness(1.02);
+}
+
+/* ── Phone-detected card ─────────────────────────────── */
+.result-status.phone-detected {
+  color: #f97316;
+}
+
+.phone-icon-placeholder {
+  width: 100%;
+  height: 120px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #fef2f2;
+  border-radius: 8px 8px 0 0;
+}

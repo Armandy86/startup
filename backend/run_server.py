@@ -2,13 +2,29 @@
 """
 Server startup script for laptop-to-Raspberry Pi connection
 This script runs the FastAPI server on all network interfaces
+
+Run with the backend virtualenv (not .doc_venv):
+  cd backend && source .venv/bin/activate && python run_server.py
 """
 
-import uvicorn
+import os
 import socket
 import subprocess
 import sys
-import os
+
+try:
+    import uvicorn
+except ModuleNotFoundError:
+    print(
+        "\n❌ uvicorn is not installed in this Python environment.\n\n"
+        "Use the backend venv (do not use .doc_venv):\n"
+        "  cd backend\n"
+        "  python3 -m venv .venv          # one-time setup\n"
+        "  source .venv/bin/activate      # macOS/Linux\n"
+        "  pip install -r requirements.txt\n"
+        "  python run_server.py\n"
+    )
+    sys.exit(1)
 
 def get_local_ip():
     """Get the local IP address of this machine"""

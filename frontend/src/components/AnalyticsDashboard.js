@@ -6,10 +6,9 @@ import RecognitionResult from './RecognitionResult';
 import RFIDScanner from './RFIDScanner';
 import AuditRetentionModal from './AuditRetentionModal';
 import ExportModal from './ExportModal';
-import PDFPreviewModal from './PDFPreviewModal';
 import './AnalyticsDashboard.css';
 
-function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
+function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visitorMode }) {
   const [users, setUsers] = useState([]);
   const [selectedUserId, setSelectedUserId] = useState('');
   const [isCapturing, setIsCapturing] = useState(false);
@@ -35,15 +34,15 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
   
   const [showExportModal, setShowExportModal] = useState(false);
   
-  const [showPDFPreview, setShowPDFPreview] = useState(false);
-  const [pdfBlob, setPdfBlob] = useState(null);
-  const [pdfFilename, setPdfFilename] = useState('');
-  
   const [showRegistrationSuccess, setShowRegistrationSuccess] = useState(false);
   
   // Queue of last 3 recognition results
   const [resultQueue, setResultQueue] = useState([]);
   const resultQueueTimersRef = useRef({});
+
+  // ── VISITOR MODE STATE ──────────────────────────────────────────────────
+  const [visitorCapturing, setVisitorCapturing] = useState(false);
+  const visitorCaptureTimerRef = useRef(null);
 
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
@@ -891,6 +890,11 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
               border-color: rgba(239, 68, 68, 0.25);
               color: #fca5a5;
             }
+            .status.visitor {
+              background: rgba(245, 158, 11, 0.12);
+              border-color: rgba(245, 158, 11, 0.35);
+              color: #fde68a;
+            }
             .btn-close {
               background: rgba(239, 68, 68, 0.15);
               color: #fca5a5;
@@ -916,6 +920,40 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
               color: rgba(148, 163, 184, 0.6);
               letter-spacing: 0.3px;
             }
+            /* ── Visitor Mode Overlay ────────────────────────────────── */
+            #visitor-mode-overlay {
+              display: none;
+              position: absolute;
+              top: 0; left: 0; right: 0; bottom: 0;
+              z-index: 10;
+              background: rgba(0, 0, 0, 0.75);
+              border-radius: 12px;
+              flex-direction: column;
+              align-items: center;
+              justify-content: center;
+              gap: 10px;
+            }
+            #visitor-mode-overlay .vm-badge {
+              background: linear-gradient(135deg, #f59e0b, #d97706);
+              color: white;
+              font-size: 13px;
+              font-weight: 700;
+              padding: 6px 18px;
+              border-radius: 20px;
+              letter-spacing: 1px;
+              text-transform: uppercase;
+            }
+            #visitor-mode-overlay .vm-msg {
+              color: #fde68a;
+              font-size: 14px;
+              font-weight: 500;
+              text-align: center;
+              padding: 0 16px;
+            }
+            #visitor-mode-overlay .vm-countdown {
+              color: rgba(253, 230, 138, 0.7);
+              font-size: 12px;
+            }
           </style>
         </head>
         <body>
@@ -925,7 +963,7 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
                 <div class="header-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></div>
                 <h3>Live View Please Look at The Camera</h3>
               </div>
-              <div class="video-wrapper">
+              <div class="video-wrapper" style="position:relative;">
                 <div class="scan-line"></div>
                 <div class="corner-bracket tl"></div>
                 <div class="corner-bracket tr"></div>
@@ -933,7 +971,15 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
                 <div class="corner-bracket br"></div>
                 <div class="live-badge"><div class="live-dot"></div>LIVE</div>
                 <video id="cameraVideo" autoplay playsInline muted></video>
+                <!-- Visitor mode overlay (shown when guard card tapped) -->
+                <div id="visitor-mode-overlay">
+                  <div class="vm-badge">Visitor Registration Mode</div>
+                  <div class="vm-msg">Please look directly at the camera</div>
+                  <div class="vm-countdown">Capturing in 3 seconds...</div>
+                </div>
               </div>
+              <!-- Hidden canvas used to grab visitor face frame -->
+              <canvas id="visitorCanvas" style="display:none;"></canvas>
               <div class="status">
                 <p>Recognizing face... Please look at the camera</p>
               </div>
@@ -1276,6 +1322,21 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
         isRFIDMode: true,
         rfid_uid: rfidDetected
       };
+    } else if (result.status === 'FAIL_PHONE_DETECTED') {
+      // Phone or screen held up to the camera — anti-spoofing block
+      updateCameraStatus('Phone / screen detected — please put it down and try again', 'error');
+      return {
+        status: 'FAILED',
+        full_name: rfidUser ? rfidUser.full_name : 'Unknown',
+        id_no: rfidUser ? rfidUser.id_no : 'N/A',
+        department: rfidUser ? rfidUser.department : 'N/A',
+        role: rfidUser ? rfidUser.role : 'N/A',
+        image_path: rfidUser ? rfidUser.image_path : null,
+        log_time: currentTime,
+        failure_reason: 'Phone / Screen Detected',
+        isRFIDMode: true,
+        rfid_uid: rfidDetected
+      };
     } else {
       // Default failure handling
       return {
@@ -1578,7 +1639,8 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
         'default': 'status',
         'waiting': 'status waiting',
         'success': 'status success',
-        'error': 'status error'
+        'error': 'status error',
+        'visitor': 'status visitor'   // amber / visitor mode styling
       };
       statusDiv.className = classMap[variant] || 'status';
       statusDiv.innerHTML = `<p>${message}</p>`;
@@ -1745,6 +1807,33 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
             startContinuousFaceRecognition(video);
           }
         }
+      } else if (result.status === 'FAIL_PHONE_DETECTED') {
+        // ── PHONE / SCREEN DETECTED ─────────────────────────────────────────
+        // Show a clear warning in the camera status AND push an error card
+        updateCameraStatus('Phone / screen detected — please put it down and try again', 'error');
+        
+        // Show phone-detected card in the queue for 5 seconds
+        setTestResult({
+          status: 'FAIL_PHONE_DETECTED',
+          message: 'Phone or screen detected in frame',
+          failure_reason: result.failure_reason || 'Screen spoofing attempt',
+          isRFIDMode: false,
+          full_name: 'Unknown',
+          id_no: 'N/A',
+          department: 'N/A',
+          image_path: null,
+          log_time: new Date().toLocaleTimeString(),
+        });
+        
+        // Clear and retry after 4 seconds
+        setTimeout(() => {
+          setTestResult(null);
+          updateCameraStatus('Ready - Show your face to the camera');
+          if (cameraWindowRef.current && !cameraWindowRef.current.closed) {
+            const video = cameraWindowRef.current.document.getElementById('cameraVideo');
+            if (video) startContinuousFaceRecognition(video);
+          }
+        }, 4000);
       } else {
         // Unknown status - silently retry
         updateCameraStatus('Ready - Show your face to the camera');
@@ -1894,9 +1983,34 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
   };
 
   // --- Result Queue: Show last 3 scan results as cards ---
+  // Tracks the timestamp of the last time each person was pushed to the queue.
+  // Used to deduplicate cards when two data paths (testResult + recognition prop)
+  // both fire for the same scan event.
+  const lastQueuedTimeRef = useRef({});
+
   const addToResultQueue = (result) => {
     if (!result || !result.full_name) return;
-    const id = Date.now() + Math.random();
+
+    // ── DEDUPLICATION ────────────────────────────────────────────────────────
+    // If the same person (by full_name) was already added in the last 6 seconds,
+    // skip — this prevents the double-card that occurs when both:
+    //   • testResult useEffect (frontend RFID flow) AND
+    //   • recognition prop useEffect (backend WebSocket broadcast)
+    // fire for the same tap.
+    // Deduplicate on full_name only — the two code paths (testResult useEffect
+    // and recognition prop useEffect) format the status field differently, so
+    // keying on status would always miss.  Within a 6-second window the same
+    // person cannot produce two separate cards.
+    const key = result.full_name || 'unknown';
+    const now = Date.now();
+    if (lastQueuedTimeRef.current[key] && (now - lastQueuedTimeRef.current[key]) < 6000) {
+      console.log(`[Queue] Dedup skipped duplicate card for "${result.full_name}"`);
+      return;
+    }
+    lastQueuedTimeRef.current[key] = now;
+    // ────────────────────────────────────────────────────────────────────────
+
+    const id = now + Math.random();
     setResultQueue(prev => {
       const updated = [...prev, { ...result, _queueId: id }];
       return updated.slice(-3); // Keep only last 3
@@ -1907,6 +2021,115 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
       delete resultQueueTimersRef.current[id];
     }, 5000);
   };
+
+  // ── VISITOR MODE EFFECT ─────────────────────────────────────────────────
+  // When the backend broadcasts visitor_mode=true, auto-capture a visitor
+  // frame 3 seconds later (gives visitor time to look at the camera).
+  useEffect(() => {
+    if (!visitorMode || !visitorMode.active) {
+      // Mode was deactivated — cancel any pending capture
+      if (visitorCaptureTimerRef.current) {
+        clearTimeout(visitorCaptureTimerRef.current);
+        visitorCaptureTimerRef.current = null;
+      }
+      setVisitorCapturing(false);
+      return;
+    }
+
+    // Visitor mode just activated
+    setVisitorCapturing(true);
+    updateCameraStatus(
+      `VISITOR MODE — ${visitorMode.guard_name || 'Security Guard'} — Visitor, please look at the camera`,
+      'visitor'
+    );
+
+    // Show overlay in the camera popup window if it's open
+    if (cameraWindowRef.current && !cameraWindowRef.current.closed) {
+      const overlay = cameraWindowRef.current.document.getElementById('visitor-mode-overlay');
+      if (overlay) overlay.style.display = 'flex';
+    }
+
+    // Auto-capture after 3 seconds
+    visitorCaptureTimerRef.current = setTimeout(() => {
+      visitorCaptureTimerRef.current = null;
+      captureVisitorFace();
+    }, 3000);
+
+    return () => {
+      if (visitorCaptureTimerRef.current) {
+        clearTimeout(visitorCaptureTimerRef.current);
+        visitorCaptureTimerRef.current = null;
+      }
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visitorMode]);
+
+  // Capture visitor's face and register them
+  const captureVisitorFace = async () => {
+    if (!cameraWindowRef.current || cameraWindowRef.current.closed) {
+      console.warn('Camera window closed — cannot capture visitor face');
+      setVisitorCapturing(false);
+      return;
+    }
+    try {
+      const videoEl = cameraWindowRef.current.document.getElementById('cameraVideo');
+      const canvasEl = cameraWindowRef.current.document.getElementById('visitorCanvas');
+      if (!videoEl || !canvasEl) {
+        console.warn('Video or canvas not found in camera window');
+        setVisitorCapturing(false);
+        return;
+      }
+
+      // Draw current frame to canvas
+      const ctx = canvasEl.getContext('2d');
+      canvasEl.width  = videoEl.videoWidth  || 640;
+      canvasEl.height = videoEl.videoHeight || 480;
+      ctx.drawImage(videoEl, 0, 0, canvasEl.width, canvasEl.height);
+
+      canvasEl.toBlob(async (blob) => {
+        if (!blob) { setVisitorCapturing(false); return; }
+        try {
+          updateCameraStatus('Registering visitor...', 'visitor');
+          const formData = new FormData();
+          formData.append('image', blob, 'visitor_face.jpg');
+          if (visitorMode && visitorMode.guard_rfid) {
+            formData.append('guard_rfid', visitorMode.guard_rfid);
+          }
+
+          const resp = await fetch('http://localhost:8000/visitors/register', {
+            method: 'POST',
+            body: formData,
+          });
+          const data = await resp.json();
+          if (data.success) {
+            console.log(`Visitor #${data.visitor_number} registered by ${data.guard_name}`);
+            updateCameraStatus(`Visitor #${data.visitor_number} registered! Ready for next person.`, 'success');
+          } else {
+            updateCameraStatus('Visitor registration failed — please try again', 'error');
+          }
+        } catch (err) {
+          console.error('Visitor registration error:', err);
+          updateCameraStatus('Visitor registration error — please try again', 'error');
+        } finally {
+          setVisitorCapturing(false);
+          // Hide visitor overlay
+          if (cameraWindowRef.current && !cameraWindowRef.current.closed) {
+            const overlay = cameraWindowRef.current.document.getElementById('visitor-mode-overlay');
+            if (overlay) overlay.style.display = 'none';
+          }
+          // Restart normal face recognition
+          const videoEl2 = cameraWindowRef.current &&
+                           !cameraWindowRef.current.closed &&
+                           cameraWindowRef.current.document.getElementById('cameraVideo');
+          if (videoEl2) startContinuousFaceRecognition(videoEl2);
+        }
+      }, 'image/jpeg', 0.9);
+    } catch (err) {
+      console.error('Visitor capture error:', err);
+      setVisitorCapturing(false);
+    }
+  };
+  // ────────────────────────────────────────────────────────────────────────
 
   // Watch testResult changes and push to queue.
   // We store testResult in a ref so the effect always reads the freshest value
@@ -1948,40 +2171,29 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
     console.log(`Export button clicked! Type: ${exportType}`);
     try {
       let endpoint = 'http://localhost:8000/export/csv';
-      let filename = `complete_audit_log_${new Date().toISOString().slice(0, 10)}.pdf`;
-      
+      let filename = `complete_audit_log_${new Date().toISOString().slice(0, 10)}.csv`;
+
       if (exportType === 'attendance') {
         endpoint = 'http://localhost:8000/export/attendance';
-        filename = `attendance_logs_${new Date().toISOString().slice(0, 10)}.pdf`;
+        filename = `attendance_logs_${new Date().toISOString().slice(0, 10)}.csv`;
       } else if (exportType === 'failed-scans') {
         endpoint = 'http://localhost:8000/export/failed-scans';
-        filename = `failed_scans_${new Date().toISOString().slice(0, 10)}.pdf`;
+        filename = `failed_scans_${new Date().toISOString().slice(0, 10)}.csv`;
       }
-      
+
       const response = await fetch(endpoint);
       if (!response.ok) throw new Error(`Server responded with status: ${response.status}`);
-      
-      // Check if response is PDF
-      const contentType = response.headers.get('content-type');
-      if (contentType && contentType.includes('application/pdf')) {
-        // For PDF files, show in popup modal
-        const blob = await response.blob();
-        setPdfBlob(blob);
-        setPdfFilename(filename);
-        setShowPDFPreview(true);
-      } else {
-        // Fallback for non-PDF files
-        const blob = await response.blob();
-        const url = window.URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.style.display = 'none';
-        a.href = url;
-        a.setAttribute('download', filename);
-        document.body.appendChild(a);
-        a.click();
-        window.URL.revokeObjectURL(url);
-        document.body.removeChild(a);
-      }
+
+      const blob = await response.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.style.display = 'none';
+      a.href = url;
+      a.setAttribute('download', filename);
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
     } catch (error) {
       console.error("Failed to download the file:", error);
       alert("Error: Could not download the audit log.");
@@ -1995,12 +2207,6 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
 
   const handleCloseExportModal = () => {
     setShowExportModal(false);
-  };
-
-  const handleClosePDFPreview = () => {
-    setShowPDFPreview(false);
-    setPdfBlob(null);
-    setPdfFilename('');
   };
 
   const handleAuditRetention = () => {
@@ -2115,14 +2321,6 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate }) {
         isOpen={showExportModal}
         onClose={handleCloseExportModal}
         onExport={onExport}
-      />
-      
-      {/* PDF Preview Modal */}
-      <PDFPreviewModal 
-        isOpen={showPDFPreview}
-        onClose={handleClosePDFPreview}
-        pdfBlob={pdfBlob}
-        filename={pdfFilename}
       />
       
       {/* Registration Success Notification */}

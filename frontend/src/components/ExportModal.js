@@ -38,7 +38,7 @@ function ExportModal({ isOpen, onClose, onExport }) {
 
         <div className="export-modal-content">
           <p className="export-description">
-            Choose what data you want to export as PDF:
+            Choose what data you want to export as CSV:
           </p>
 
           <div className="export-options">
@@ -57,7 +57,7 @@ function ExportModal({ isOpen, onClose, onExport }) {
                   <i className="fas fa-clipboard-list export-icon"></i>
                   <div className="export-option-text">
                     <span className="export-title">Attendance Logs</span>
-                    <span className="export-description-text">Export all attendance records as PDF with professional formatting</span>
+                    <span className="export-description-text">Export all attendance records as CSV (opens in Excel or Sheets)</span>
                   </div>
                 </div>
               </label>
@@ -78,7 +78,7 @@ function ExportModal({ isOpen, onClose, onExport }) {
                   <i className="fas fa-times-circle export-icon"></i>
                   <div className="export-option-text">
                     <span className="export-title">Failed Scans</span>
-                    <span className="export-description-text">Export all failed scan attempts as PDF with detailed failure analysis</span>
+                    <span className="export-description-text">Export all failed scan attempts as CSV</span>
                   </div>
                 </div>
               </label>
@@ -99,7 +99,7 @@ function ExportModal({ isOpen, onClose, onExport }) {
                   <i className="fas fa-download export-icon"></i>
                   <div className="export-option-text">
                     <span className="export-title">Both (Combined)</span>
-                    <span className="export-description-text">Export complete audit report as PDF with both sections</span>
+                    <span className="export-description-text">Export complete audit report as one CSV (attendance and failed scans)</span>
                   </div>
                 </div>
               </label>

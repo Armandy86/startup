@@ -13,6 +13,14 @@ function Dashboard({ onLogout }) {
     failed_scans: 0,
   });
 
+  // ── VISITOR MODE ────────────────────────────────────────────────────────
+  // Activated when a security-guard card is tapped at the gate
+  const [visitorMode, setVisitorMode] = useState({
+    active: false,
+    guard_name: null,
+    guard_rfid: null,
+  });
+
   const handleStatsUpdate = (newStats) => {
     setStats(newStats);
   };
@@ -90,6 +98,20 @@ function Dashboard({ onLogout }) {
             setRecognition(null);
           }, 5000); // 5 seconds display time
         }
+        // ── VISITOR MODE broadcast from backend ───────────────────────────
+        if (data.visitor_mode !== undefined) {
+          const vm = data.visitor_mode;
+          setVisitorMode({
+            active:     vm.active,
+            guard_name: vm.guard_name  || null,
+            guard_rfid: vm.guard_rfid  || null,
+          });
+          if (vm.active) {
+            console.log(`👮 Visitor mode activated by ${vm.guard_name}`);
+          } else {
+            console.log('👮 Visitor mode deactivated');
+          }
+        }
       } catch (error) {
         console.error('Error processing message in Dashboard:', error);
       }
@@ -165,6 +187,7 @@ function Dashboard({ onLogout }) {
           recognition={recognition}
           dateTime={dateTime}
           onStatsUpdate={handleStatsUpdate}
+          visitorMode={visitorMode}
         />
       </div>
     </div>

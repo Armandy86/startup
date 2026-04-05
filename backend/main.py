@@ -18,13 +18,6 @@ from datetime import date, datetime, timedelta
 import io
 import csv
 import os
-from reportlab.lib import colors
-from reportlab.lib.pagesizes import letter, A4
-from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image as RLImage, PageBreak
-from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-from reportlab.lib.units import inch
-from reportlab.lib.enums import TA_CENTER, TA_LEFT
-
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -102,6 +95,70 @@ def mark_attendance_logged():
 def is_attendance_logged():
     """Check if attendance was already logged for the current face"""
     return current_face_recognition.get("attendance_logged", False)
+
+
+# ── PHONE / SCREEN DETECTION ─────────────────────────────────────────────────
+def detect_phone_in_frame(frame) -> tuple:
+    """
+    Quick check for phones/laptops held up to the camera (spoofing via screen).
+    Uses the YOLOv8n object detector (already loaded as face_system.object_detector).
+    Only checks COCO classes 63 (laptop) and 67 (cell phone) for speed.
+    Returns: (is_phone_detected: bool, confidence: float, object_name: str)
+    """
+    if face_system.object_detector is None:
+        return False, 0.0, ""
+    try:
+        results = face_system.object_detector(
+            frame, verbose=False, conf=0.45,
+            classes=[63, 67]   # laptop=63, cell phone=67 only — fast filter
+        )
+        if not results:
+            return False, 0.0, ""
+        for result in results:
+            if hasattr(result, 'boxes') and result.boxes is not None:
+                for box in result.boxes:
+                    cls_id   = int(box.cls[0])
+                    conf_val = float(box.conf[0])
+                    name     = {63: "laptop", 67: "cell phone"}.get(cls_id, "screen")
+                    print(f"📱 Screen-spoof detected: {name} (conf={conf_val:.2f})")
+                    return True, conf_val, name
+        return False, 0.0, ""
+    except Exception as e:
+        print(f"Phone detection error: {e}")
+        return False, 0.0, ""
+
+
+# ── VISITOR MODE STATE ────────────────────────────────────────────────────────
+visitor_mode_state = {
+    "active": False,
+    "guard_name": None,
+    "guard_rfid": None,
+    "activated_at": 0.0,
+    "timeout_seconds": 120,   # visitor mode expires after 2 minutes if unused
+}
+
+def activate_visitor_mode(guard_name: str, guard_rfid: str):
+    visitor_mode_state["active"]       = True
+    visitor_mode_state["guard_name"]   = guard_name
+    visitor_mode_state["guard_rfid"]   = guard_rfid
+    visitor_mode_state["activated_at"] = time.time()
+    print(f"👮 Visitor mode activated by {guard_name} ({guard_rfid})")
+
+def deactivate_visitor_mode():
+    visitor_mode_state["active"]       = False
+    visitor_mode_state["guard_name"]   = None
+    visitor_mode_state["guard_rfid"]   = None
+    visitor_mode_state["activated_at"] = 0.0
+    print("👮 Visitor mode deactivated")
+
+def is_visitor_mode_active() -> bool:
+    if not visitor_mode_state["active"]:
+        return False
+    elapsed = time.time() - visitor_mode_state["activated_at"]
+    if elapsed > visitor_mode_state["timeout_seconds"]:
+        deactivate_visitor_mode()
+        return False
+    return True
 
 def get_retention_days():
     """Get retention period from config file, default to 30 days"""
@@ -492,115 +549,40 @@ async def get_failed_scans(date: str = None, limit: int = 50, db: Session = Depe
         print(f"❌ Error fetching failed scans: {e}")
         return {"failed_scans": [], "count": 0}
 
+def _csv_response(rows, header, filename_base):
+    """Build UTF-8 CSV (with BOM for Excel) as a streaming response."""
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(header)
+    for row in rows:
+        w.writerow(row)
+    raw = ("\ufeff" + buf.getvalue()).encode("utf-8")
+    fname = f"{filename_base}_{date.today().strftime('%Y-%m-%d')}.csv"
+    return StreamingResponse(
+        io.BytesIO(raw),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
 @app.get("/export/csv")
-def export_logs_as_pdf(db: Session = Depends(get_db)):
-    """Export combined attendance logs and failed scans as PDF"""
-    buffer = io.BytesIO()
-    
-    # Create PDF document
-    doc = SimpleDocTemplate(buffer, pagesize=A4, topMargin=1*inch, bottomMargin=1*inch)
-    
-    # Get styles
-    styles = getSampleStyleSheet()
-    
-    # University header styles (matching grading sheet design)
-    university_style = ParagraphStyle(
-        'UniversityHeader',
-        parent=styles['Normal'],
-        fontSize=16,
-        fontName='Times-Bold',
-        spaceAfter=8,
-        alignment=TA_CENTER,
-        textColor=colors.black
-    )
-    
-    location_style = ParagraphStyle(
-        'LocationHeader',
-        parent=styles['Normal'],
-        fontSize=12,
-        fontName='Times-Roman',
-        spaceAfter=20,
-        alignment=TA_CENTER,
-        textColor=colors.black
-    )
-    
-    title_style = ParagraphStyle(
-        'CustomTitle',
-        parent=styles['Heading1'],
-        fontSize=14,
-        fontName='Times-Bold',
-        spaceAfter=30,
-        alignment=TA_CENTER,
-        textColor=colors.black
-    )
-    
-    section_style = ParagraphStyle(
-        'SectionTitle',
-        parent=styles['Heading2'],
-        fontSize=12,
-        fontName='Times-Bold',
-        spaceAfter=15,
-        spaceBefore=20,
-        textColor=colors.black
-    )
-    
-    # Report info and summary styles (serif font)
-    report_info_style = ParagraphStyle(
-        'ReportInfo',
-        parent=styles['Normal'],
-        fontSize=10,
-        fontName='Times-Roman',
-        alignment=TA_LEFT,
-        textColor=colors.black
-    )
-    
-    summary_style = ParagraphStyle(
-        'Summary',
-        parent=styles['Normal'],
-        fontSize=10,
-        fontName='Times-Roman',
-        alignment=TA_LEFT,
-        textColor=colors.black
-    )
-    
-    no_data_style = ParagraphStyle(
-        'NoData',
-        parent=styles['Normal'],
-        fontSize=10,
-        fontName='Times-Roman',
-        alignment=TA_LEFT,
-        textColor=colors.black
-    )
-    
-    # University header
-    university_header = Paragraph("FATHER SATURNINO URIOS UNIVERSITY", university_style)
-    location_header = Paragraph("Butuan City, Caraga, Philippines", location_style)
-    
-    # Title
-    title = Paragraph("COMPLETE AUDIT LOG REPORT", title_style)
-    
-    # Report info
-    report_info = Paragraph(f"<b>Generated on:</b> {datetime.now().strftime('%B %d, %Y at %I:%M:%S %p')}", 
-                           report_info_style)
-    
-    elements = [university_header, location_header, title, Spacer(1, 0.2*inch), report_info, Spacer(1, 0.3*inch)]
-    
-    # ATTENDANCE LOGS SECTION
-    attendance_title = Paragraph("ATTENDANCE LOGS", section_style)
-    elements.append(attendance_title)
-    
+def export_complete_audit_csv(db: Session = Depends(get_db)):
+    """Export combined attendance logs and failed scans as one CSV (two sections)."""
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["FATHER SATURNINO URIOS UNIVERSITY — COMPLETE AUDIT LOG (CSV)"])
+    w.writerow(["Generated on", datetime.now().strftime("%Y-%m-%d %H:%M:%S")])
+    w.writerow([])
+
+    w.writerow(["=== ATTENDANCE LOGS ==="])
+    w.writerow(["Log ID", "Full Name", "ID Number", "Role", "Department", "Date", "Time In", "Time Out"])
     logs = db.query(models.AttendanceLog).order_by(models.AttendanceLog.time_in.desc()).all()
-    
     if not logs:
-        no_attendance = Paragraph("<b>No attendance records found.</b>", no_data_style)
-        elements.append(no_attendance)
+        w.writerow(["(no attendance records)"])
     else:
-        # Create attendance table data
-        attendance_data = [['Log ID', 'Full Name', 'ID Number', 'Role', 'Department', 'Date', 'Time In', 'Time Out']]
-        
         for log in logs:
             if log.user:
-                attendance_data.append([
+                w.writerow([
                     str(log.id),
                     log.user.full_name,
                     log.user.id_no,
@@ -608,342 +590,83 @@ def export_logs_as_pdf(db: Session = Depends(get_db)):
                     log.user.department.name if log.user.department else "Unknown",
                     log.log_date.strftime("%Y-%m-%d"),
                     log.time_in.strftime("%I:%M:%S %p"),
-                    log.time_out.strftime("%I:%M:%S %p") if log.time_out else "N/A"
+                    log.time_out.strftime("%I:%M:%S %p") if log.time_out else "N/A",
                 ])
-        
-        # Create attendance table
-        attendance_table = Table(attendance_data, repeatRows=1)
-        attendance_table.setStyle(TableStyle([
-            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#3b82f6')),
-            ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
-            ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
-            ('FONTNAME', (0, 0), (-1, 0), 'Times-Bold'),
-            ('FONTSIZE', (0, 0), (-1, 0), 9),
-            ('BOTTOMPADDING', (0, 0), (-1, 0), 12),
-            ('BACKGROUND', (0, 1), (-1, -1), colors.beige),
-            ('GRID', (0, 0), (-1, -1), 1, colors.black),
-            ('FONTSIZE', (0, 1), (-1, -1), 7),
-            ('FONTNAME', (0, 1), (-1, -1), 'Times-Roman'),
-            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-            ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#f8fafc')]),
-        ]))
-        
-        attendance_summary = Paragraph(f"<b>Total Attendance Records:</b> {len(logs)}", summary_style)
-        elements.extend([attendance_summary, Spacer(1, 0.1*inch), attendance_table])
-    
-    # Add page break before failed scans section
-    elements.append(PageBreak())
-    
-    # FAILED SCANS SECTION
-    failed_title = Paragraph("FAILED SCANS", section_style)
-    elements.append(failed_title)
-    
-    failed_scans = db.query(models.FailedScan).join(models.FailureType, models.FailedScan.failure_type_id == models.FailureType.id, isouter=True).order_by(models.FailedScan.timestamp.desc()).all()
-    
+    w.writerow([f"Total attendance records: {len(logs)}"])
+    w.writerow([])
+
+    w.writerow(["=== FAILED SCANS ==="])
+    w.writerow(["Scan ID", "Scanned ID", "Failure Type", "Failure Reason", "Timestamp"])
+    failed_scans = (
+        db.query(models.FailedScan)
+        .join(models.FailureType, models.FailedScan.failure_type_id == models.FailureType.id, isouter=True)
+        .order_by(models.FailedScan.timestamp.desc())
+        .all()
+    )
     if not failed_scans:
-        no_failed = Paragraph("<b>No failed scan records found.</b>", no_data_style)
-        elements.append(no_failed)
+        w.writerow(["(no failed scan records)"])
     else:
-        # Create failed scans table data
-        failed_data = [['Scan ID', 'Scanned ID', 'Failure Type', 'Failure Reason', 'Timestamp']]
-        
         for scan in failed_scans:
-            failed_data.append([
+            w.writerow([
                 str(scan.id),
                 scan.scanned_id or "N/A",
                 scan.failure_type_rel.name if scan.failure_type_rel else "Unknown",
                 scan.failure_reason or "N/A",
-                scan.timestamp.strftime("%Y-%m-%d %I:%M:%S %p")
+                scan.timestamp.strftime("%Y-%m-%d %I:%M:%S %p"),
             ])
-        
-        # Create failed scans table
-        failed_table = Table(failed_data, repeatRows=1)
-        failed_table.setStyle(TableStyle([
-            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#dc2626')),
-            ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
-            ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
-            ('FONTNAME', (0, 0), (-1, 0), 'Times-Bold'),
-            ('FONTSIZE', (0, 0), (-1, 0), 9),
-            ('BOTTOMPADDING', (0, 0), (-1, 0), 12),
-            ('BACKGROUND', (0, 1), (-1, -1), colors.HexColor('#fef2f2')),
-            ('GRID', (0, 0), (-1, -1), 1, colors.black),
-            ('FONTSIZE', (0, 1), (-1, -1), 7),
-            ('FONTNAME', (0, 1), (-1, -1), 'Times-Roman'),
-            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-            ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#fef2f2')]),
-        ]))
-        
-        failed_summary = Paragraph(f"<b>Total Failed Scans:</b> {len(failed_scans)}", summary_style)
-        elements.extend([failed_summary, Spacer(1, 0.1*inch), failed_table])
-    
-    # Build PDF
-    doc.build(elements)
-    buffer.seek(0)
-    
-    headers = {"Content-Disposition": f"attachment; filename=complete_audit_log_{date.today().strftime('%Y-%m-%d')}.pdf"}
-    return StreamingResponse(io.BytesIO(buffer.read()), headers=headers, media_type="application/pdf")
+    w.writerow([f"Total failed scans: {len(failed_scans)}"])
+
+    raw = ("\ufeff" + buf.getvalue()).encode("utf-8")
+    fname = f"complete_audit_log_{date.today().strftime('%Y-%m-%d')}.csv"
+    return StreamingResponse(
+        io.BytesIO(raw),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
 
 @app.get("/export/attendance")
-def export_attendance_logs_pdf(db: Session = Depends(get_db)):
-    """Export only attendance logs as PDF"""
-    buffer = io.BytesIO()
-    
-    # Create PDF document
-    doc = SimpleDocTemplate(buffer, pagesize=A4, topMargin=1*inch, bottomMargin=1*inch)
-    
-    # Get styles
-    styles = getSampleStyleSheet()
-    
-    # University header styles (matching grading sheet design)
-    university_style = ParagraphStyle(
-        'UniversityHeader',
-        parent=styles['Normal'],
-        fontSize=16,
-        fontName='Times-Bold',
-        spaceAfter=8,
-        alignment=TA_CENTER,
-        textColor=colors.black
-    )
-    
-    location_style = ParagraphStyle(
-        'LocationHeader',
-        parent=styles['Normal'],
-        fontSize=12,
-        fontName='Times-Roman',
-        spaceAfter=20,
-        alignment=TA_CENTER,
-        textColor=colors.black
-    )
-    
-    title_style = ParagraphStyle(
-        'CustomTitle',
-        parent=styles['Heading1'],
-        fontSize=14,
-        fontName='Times-Bold',
-        spaceAfter=30,
-        alignment=TA_CENTER,
-        textColor=colors.black
-    )
-    
-    # Report info and summary styles (serif font)
-    report_info_style = ParagraphStyle(
-        'ReportInfo',
-        parent=styles['Normal'],
-        fontSize=10,
-        fontName='Times-Roman',
-        alignment=TA_LEFT,
-        textColor=colors.black
-    )
-    
-    summary_style = ParagraphStyle(
-        'Summary',
-        parent=styles['Normal'],
-        fontSize=10,
-        fontName='Times-Roman',
-        alignment=TA_LEFT,
-        textColor=colors.black
-    )
-    
-    no_data_style = ParagraphStyle(
-        'NoData',
-        parent=styles['Normal'],
-        fontSize=10,
-        fontName='Times-Roman',
-        alignment=TA_CENTER,
-        textColor=colors.black
-    )
-    
-    # University header
-    university_header = Paragraph("FATHER SATURNINO URIOS UNIVERSITY", university_style)
-    location_header = Paragraph("Butuan City, Caraga, Philippines", location_style)
-    
-    # Title
-    title = Paragraph("ATTENDANCE LOGS REPORT", title_style)
-    
-    # Report info
-    report_info = Paragraph(f"<b>Generated on:</b> {datetime.now().strftime('%B %d, %Y at %I:%M:%S %p')}", 
-                           report_info_style)
-    
-    # Get attendance logs
+def export_attendance_logs_csv(db: Session = Depends(get_db)):
+    """Export attendance logs as CSV."""
     logs = db.query(models.AttendanceLog).order_by(models.AttendanceLog.time_in.desc()).all()
-    
-    if not logs:
-        no_data = Paragraph("<b>No attendance records found.</b>", no_data_style)
-        elements = [university_header, location_header, title, Spacer(1, 0.2*inch), report_info, Spacer(1, 0.3*inch), no_data]
-    else:
-        # Create table data
-        table_data = [['Log ID', 'Full Name', 'ID Number', 'Role', 'Department', 'Date', 'Time In', 'Time Out']]
-        
-        for log in logs:
-            if log.user:
-                table_data.append([
-                    str(log.id),
-                    log.user.full_name,
-                    log.user.id_no,
-                    log.user.role.value.title(),
-                    log.user.department.name if log.user.department else "Unknown",
-                    log.log_date.strftime("%Y-%m-%d"),
-                    log.time_in.strftime("%I:%M:%S %p"),
-                    log.time_out.strftime("%I:%M:%S %p") if log.time_out else "N/A"
-                ])
-        
-        # Create table
-        table = Table(table_data, repeatRows=1)
-        table.setStyle(TableStyle([
-            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#3b82f6')),
-            ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
-            ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
-            ('FONTNAME', (0, 0), (-1, 0), 'Times-Bold'),
-            ('FONTSIZE', (0, 0), (-1, 0), 10),
-            ('BOTTOMPADDING', (0, 0), (-1, 0), 12),
-            ('BACKGROUND', (0, 1), (-1, -1), colors.beige),
-            ('GRID', (0, 0), (-1, -1), 1, colors.black),
-            ('FONTSIZE', (0, 1), (-1, -1), 8),
-            ('FONTNAME', (0, 1), (-1, -1), 'Times-Roman'),
-            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-            ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#f8fafc')]),
-        ]))
-        
-        # Summary
-        summary = Paragraph(f"<b>Total Records:</b> {len(logs)}", summary_style)
-        
-        elements = [university_header, location_header, title, Spacer(1, 0.2*inch), report_info, Spacer(1, 0.3*inch), summary, Spacer(1, 0.2*inch), table]
-    
-    # Build PDF
-    doc.build(elements)
-    buffer.seek(0)
-    
-    headers = {"Content-Disposition": f"attachment; filename=attendance_logs_{date.today().strftime('%Y-%m-%d')}.pdf"}
-    return StreamingResponse(io.BytesIO(buffer.read()), headers=headers, media_type="application/pdf")
+    header = ["Log ID", "Full Name", "ID Number", "Role", "Department", "Date", "Time In", "Time Out"]
+    rows = []
+    for log in logs:
+        if log.user:
+            rows.append([
+                str(log.id),
+                log.user.full_name,
+                log.user.id_no,
+                log.user.role.value.title(),
+                log.user.department.name if log.user.department else "Unknown",
+                log.log_date.strftime("%Y-%m-%d"),
+                log.time_in.strftime("%I:%M:%S %p"),
+                log.time_out.strftime("%I:%M:%S %p") if log.time_out else "N/A",
+            ])
+    return _csv_response(rows, header, "attendance_logs")
+
 
 @app.get("/export/failed-scans")
-def export_failed_scans_pdf(db: Session = Depends(get_db)):
-    """Export only failed scans as PDF"""
-    buffer = io.BytesIO()
-    
-    # Create PDF document
-    doc = SimpleDocTemplate(buffer, pagesize=A4, topMargin=1*inch, bottomMargin=1*inch)
-    
-    # Get styles
-    styles = getSampleStyleSheet()
-    
-    # University header styles (matching grading sheet design)
-    university_style = ParagraphStyle(
-        'UniversityHeader',
-        parent=styles['Normal'],
-        fontSize=16,
-        fontName='Times-Bold',
-        spaceAfter=8,
-        alignment=TA_CENTER,
-        textColor=colors.black
+def export_failed_scans_csv(db: Session = Depends(get_db)):
+    """Export failed scans as CSV."""
+    failed_scans = (
+        db.query(models.FailedScan)
+        .join(models.FailureType, models.FailedScan.failure_type_id == models.FailureType.id, isouter=True)
+        .order_by(models.FailedScan.timestamp.desc())
+        .all()
     )
-    
-    location_style = ParagraphStyle(
-        'LocationHeader',
-        parent=styles['Normal'],
-        fontSize=12,
-        fontName='Times-Roman',
-        spaceAfter=20,
-        alignment=TA_CENTER,
-        textColor=colors.black
-    )
-    
-    title_style = ParagraphStyle(
-        'CustomTitle',
-        parent=styles['Heading1'],
-        fontSize=14,
-        fontName='Times-Bold',
-        spaceAfter=30,
-        alignment=TA_CENTER,
-        textColor=colors.black
-    )
-    
-    # Report info and summary styles (serif font)
-    report_info_style = ParagraphStyle(
-        'ReportInfo',
-        parent=styles['Normal'],
-        fontSize=10,
-        fontName='Times-Roman',
-        alignment=TA_LEFT,
-        textColor=colors.black
-    )
-    
-    summary_style = ParagraphStyle(
-        'Summary',
-        parent=styles['Normal'],
-        fontSize=10,
-        fontName='Times-Roman',
-        alignment=TA_LEFT,
-        textColor=colors.black
-    )
-    
-    no_data_style = ParagraphStyle(
-        'NoData',
-        parent=styles['Normal'],
-        fontSize=10,
-        fontName='Times-Roman',
-        alignment=TA_CENTER,
-        textColor=colors.black
-    )
-    
-    # University header
-    university_header = Paragraph("FATHER SATURNINO URIOS UNIVERSITY", university_style)
-    location_header = Paragraph("Butuan City, Caraga, Philippines", location_style)
-    
-    # Title
-    title = Paragraph("FAILED SCANS REPORT", title_style)
-    
-    # Report info
-    report_info = Paragraph(f"<b>Generated on:</b> {datetime.now().strftime('%B %d, %Y at %I:%M:%S %p')}", 
-                           report_info_style)
-    
-    # Get failed scans
-    failed_scans = db.query(models.FailedScan).join(models.FailureType, models.FailedScan.failure_type_id == models.FailureType.id, isouter=True).order_by(models.FailedScan.timestamp.desc()).all()
-    
-    if not failed_scans:
-        no_data = Paragraph("<b>No failed scan records found.</b>", no_data_style)
-        elements = [university_header, location_header, title, Spacer(1, 0.2*inch), report_info, Spacer(1, 0.3*inch), no_data]
-    else:
-        # Create table data
-        table_data = [['Scan ID', 'Scanned ID', 'Failure Type', 'Failure Reason', 'Timestamp']]
-        
-        for scan in failed_scans:
-            table_data.append([
-                str(scan.id),
-                scan.scanned_id or "N/A",
-                scan.failure_type_rel.name if scan.failure_type_rel else "Unknown",
-                scan.failure_reason or "N/A",
-                scan.timestamp.strftime("%Y-%m-%d %I:%M:%S %p")
-            ])
-        
-        # Create table
-        table = Table(table_data, repeatRows=1)
-        table.setStyle(TableStyle([
-            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#dc2626')),
-            ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
-            ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
-            ('FONTNAME', (0, 0), (-1, 0), 'Times-Bold'),
-            ('FONTSIZE', (0, 0), (-1, 0), 10),
-            ('BOTTOMPADDING', (0, 0), (-1, 0), 12),
-            ('BACKGROUND', (0, 1), (-1, -1), colors.HexColor('#fef2f2')),
-            ('GRID', (0, 0), (-1, -1), 1, colors.black),
-            ('FONTSIZE', (0, 1), (-1, -1), 8),
-            ('FONTNAME', (0, 1), (-1, -1), 'Times-Roman'),
-            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-            ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#fef2f2')]),
-        ]))
-        
-        # Summary
-        summary = Paragraph(f"<b>Total Failed Scans:</b> {len(failed_scans)}", summary_style)
-        
-        elements = [university_header, location_header, title, Spacer(1, 0.2*inch), report_info, Spacer(1, 0.3*inch), summary, Spacer(1, 0.2*inch), table]
-    
-    # Build PDF
-    doc.build(elements)
-    buffer.seek(0)
-    
-    headers = {"Content-Disposition": f"attachment; filename=failed_scans_{date.today().strftime('%Y-%m-%d')}.pdf"}
-    return StreamingResponse(io.BytesIO(buffer.read()), headers=headers, media_type="application/pdf")
+    header = ["Scan ID", "Scanned ID", "Failure Type", "Failure Reason", "Timestamp"]
+    rows = []
+    for scan in failed_scans:
+        rows.append([
+            str(scan.id),
+            scan.scanned_id or "N/A",
+            scan.failure_type_rel.name if scan.failure_type_rel else "Unknown",
+            scan.failure_reason or "N/A",
+            scan.timestamp.strftime("%Y-%m-%d %I:%M:%S %p"),
+        ])
+    return _csv_response(rows, header, "failed_scans")
+
 
 @app.get("/audit-retention")
 async def get_audit_retention_info(db: Session = Depends(get_db)):
@@ -1448,6 +1171,25 @@ async def broadcast_scan_result(user_data: dict, attendance_data: dict, db):
             print(f"❌ Error broadcasting scan result: {e}")
             rfid_websocket_connections.discard(websocket)
 
+
+async def broadcast_visitor_mode(active: bool, guard_name: str = None, guard_rfid: str = None):
+    """Tell the website to switch into / out of Visitor Registration Mode."""
+    payload = {
+        "visitor_mode": {
+            "active":     active,
+            "guard_name": guard_name,
+            "guard_rfid": guard_rfid,
+        }
+    }
+    for websocket in rfid_websocket_connections.copy():
+        try:
+            await websocket.send_json(payload)
+            print(f"📤 Broadcast visitor_mode active={active} (guard: {guard_name})")
+        except Exception as e:
+            print(f"❌ Error broadcasting visitor_mode: {e}")
+            rfid_websocket_connections.discard(websocket)
+
+
 @app.post("/verify_face_first")
 async def verify_face_first(image: UploadFile = File(...), id_no: str = Form(None), db: Session = Depends(get_db)):
     """
@@ -1477,11 +1219,23 @@ async def verify_face_first(image: UploadFile = File(...), id_no: str = Form(Non
     try:
         frame_pil = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
         
-        # OBJECT DETECTION: SKIPPED for speed optimization
-        # Object detection adds ~200-300ms per scan
-        # Can be re-enabled if spoofing becomes an issue
-        # is_suspicious, detected_objects = face_system.detect_objects_in_frame(frame)
-        
+        # ── PHONE / SCREEN SPOOFING CHECK ────────────────────────────────────
+        # Run before face recognition so a spoofing attempt is caught early.
+        # Uses the fast YOLOv8n object detector (class 67=phone, 63=laptop).
+        phone_found, phone_conf, phone_name = detect_phone_in_frame(frame)
+        if phone_found:
+            print(f"📱 PHONE DETECTED in frame ({phone_name}, conf={phone_conf:.2f}) — blocking")
+            if id_no:
+                log_failed_scan(db, id_no, "Spoofing Detected",
+                                f"Screen spoofing attempt: {phone_name} detected (conf={phone_conf:.2f})")
+            return {
+                "status": "FAIL_PHONE_DETECTED",
+                "message": f"Phone or screen detected. Please put down the {phone_name}.",
+                "failure_reason": f"Screen spoof — {phone_name} detected (confidence {phone_conf:.0%})",
+                "timestamp": datetime.now().isoformat(),
+            }
+        # ─────────────────────────────────────────────────────────────────────
+
         print("Running YOLOv8 face detection...")
         # OPTIMIZATION: Reduced image size from 320 → 256 → 224 for faster detection
         # 224 is optimal balance between speed and accuracy for face detection
@@ -2268,6 +2022,30 @@ async def verify_gate_entry(rfid_uid: str, db: Session = Depends(get_db)):
     3. Only opens gate if face + RFID match
     """
     try:
+        # ── STEP 0: Check if this is a security-guard / admin card ───────────
+        admin_card = db.query(models.AdminCard).filter(
+            models.AdminCard.rfid_uid == rfid_uid,
+            models.AdminCard.is_active == True
+        ).first()
+        if admin_card:
+            print(f"👮 Admin card tapped by {admin_card.guard_name} ({rfid_uid}) — entering Visitor Mode")
+            activate_visitor_mode(admin_card.guard_name, rfid_uid)
+            await broadcast_visitor_mode(
+                active=True,
+                guard_name=admin_card.guard_name,
+                guard_rfid=rfid_uid
+            )
+            return {
+                "success": True,
+                "action":  "VISITOR_MODE",
+                "reason":  f"Admin card — Visitor Registration Mode activated by {admin_card.guard_name}",
+                "guard": {
+                    "guard_name": admin_card.guard_name,
+                    "rfid_uid":   rfid_uid,
+                }
+            }
+        # ─────────────────────────────────────────────────────────────────────
+
         # Step 1: Look up the RFID card user
         user = db.query(models.User).filter(models.User.rfid_uid == rfid_uid).first()
         
@@ -2447,6 +2225,190 @@ async def current_face_status():
     if face:
         return {"has_face": True, "face": face}
     return {"has_face": False, "face": None}
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  ADMIN / SECURITY GUARD CARD MANAGEMENT
+# ═══════════════════════════════════════════════════════════════════════════
+
+@app.post("/admin-cards/register")
+async def register_admin_card(
+    rfid_uid: str = Form(...),
+    guard_name: str = Form(...),
+    db: Session = Depends(get_db)
+):
+    """Register an RFID card as a security-guard / admin card for visitor mode."""
+    existing = db.query(models.AdminCard).filter(models.AdminCard.rfid_uid == rfid_uid).first()
+    if existing:
+        existing.guard_name = guard_name
+        existing.is_active  = True
+        db.commit()
+        return {"success": True, "message": f"Admin card updated for {guard_name}", "card": {
+            "rfid_uid": existing.rfid_uid, "guard_name": existing.guard_name
+        }}
+    card = models.AdminCard(rfid_uid=rfid_uid, guard_name=guard_name)
+    db.add(card)
+    db.commit()
+    db.refresh(card)
+    print(f"👮 Admin card registered: {guard_name} ({rfid_uid})")
+    return {"success": True, "message": f"Admin card registered for {guard_name}", "card": {
+        "rfid_uid": card.rfid_uid, "guard_name": card.guard_name
+    }}
+
+
+@app.get("/admin-cards")
+async def list_admin_cards(db: Session = Depends(get_db)):
+    """List all registered admin / security-guard cards."""
+    cards = db.query(models.AdminCard).filter(models.AdminCard.is_active == True).all()
+    return {"success": True, "cards": [
+        {"id": c.id, "rfid_uid": c.rfid_uid, "guard_name": c.guard_name,
+         "created_at": c.created_at.isoformat()}
+        for c in cards
+    ]}
+
+
+@app.delete("/admin-cards/{rfid_uid}")
+async def remove_admin_card(rfid_uid: str, db: Session = Depends(get_db)):
+    """Deactivate an admin card."""
+    card = db.query(models.AdminCard).filter(models.AdminCard.rfid_uid == rfid_uid).first()
+    if not card:
+        raise HTTPException(status_code=404, detail="Admin card not found")
+    card.is_active = False
+    db.commit()
+    return {"success": True, "message": f"Admin card {rfid_uid} deactivated"}
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  VISITOR REGISTRATION
+# ═══════════════════════════════════════════════════════════════════════════
+
+@app.post("/visitors/register")
+async def register_visitor(
+    image: UploadFile = File(...),
+    guard_rfid: str  = Form(None),
+    purpose: str     = Form(None),
+    notes: str       = Form(None),
+    db: Session = Depends(get_db)
+):
+    """
+    Register a visitor: save their face screenshot and log the record.
+    Called by the frontend camera when Visitor Mode is active.
+    """
+    today = date.today()
+
+    # Resolve guard info
+    guard_name = visitor_mode_state.get("guard_name") or "Security Guard"
+    guard_rfid = guard_rfid or visitor_mode_state.get("guard_rfid")
+
+    # Count today's visitors for the visitor number
+    visitor_count = db.query(models.Visitor).filter(
+        models.Visitor.visit_date == today
+    ).count() + 1
+
+    # Save the face image
+    contents = await image.read()
+    visitors_dir = os.path.join("static", "images", "visitors")
+    os.makedirs(visitors_dir, exist_ok=True)
+    filename     = f"visitor_{today.strftime('%Y%m%d')}_{visitor_count:04d}.jpg"
+    image_path   = os.path.join(visitors_dir, filename)
+    with open(image_path, "wb") as f:
+        f.write(contents)
+
+    # Create visitor record
+    visit_dt = datetime.now()
+    visitor = models.Visitor(
+        visit_datetime      = visit_dt,
+        visit_date          = today,
+        face_image_path     = image_path.replace("\\", "/"),
+        registered_by_guard = guard_name,
+        registered_by_rfid  = guard_rfid,
+        purpose             = purpose,
+        notes               = notes,
+    )
+    db.add(visitor)
+    db.commit()
+    db.refresh(visitor)
+
+    print(f"👤 Visitor #{visitor_count} registered by {guard_name} at {visit_dt.strftime('%H:%M:%S')}")
+
+    # Deactivate visitor mode after successful registration
+    deactivate_visitor_mode()
+    await broadcast_visitor_mode(active=False)
+
+    # Broadcast visitor result to website queue
+    visitor_scan = {
+        "full_name":    f"Visitor #{visitor_count}",
+        "id_no":        "VISITOR",
+        "department":   f"Guest — registered by {guard_name}",
+        "image_path":   f"/{image_path.replace(chr(92), '/')}",
+        "role":         "visitor",
+        "status":       "VISITOR",
+        "log_time":     visit_dt.strftime("%I:%M:%S %p"),
+        "failure_reason": None,
+    }
+    # Gather current stats
+    total_entries   = db.query(models.AttendanceLog).filter(models.AttendanceLog.log_date == today).count()
+    student_entries = db.query(models.AttendanceLog).join(models.User).filter(
+        models.AttendanceLog.log_date == today, models.User.role == models.RoleEnum.student).count()
+    staff_entries   = db.query(models.AttendanceLog).join(models.User).filter(
+        models.AttendanceLog.log_date == today, models.User.role == models.RoleEnum.staff).count()
+    today_start  = datetime(today.year, today.month, today.day, 0, 0, 0)
+    today_end    = datetime(today.year, today.month, today.day, 23, 59, 59)
+    failed_scans = db.query(models.FailedScan).filter(
+        models.FailedScan.timestamp >= today_start,
+        models.FailedScan.timestamp <= today_end,
+    ).count()
+    payload = {
+        "stats": {"total_entries": total_entries, "students_entered": student_entries,
+                  "staff_entered": staff_entries, "failed_scans": failed_scans},
+        "latest_scan": visitor_scan,
+    }
+    for ws in rfid_websocket_connections.copy():
+        try:
+            await ws.send_json(payload)
+        except Exception:
+            rfid_websocket_connections.discard(ws)
+
+    return {
+        "success":        True,
+        "visitor_number": visitor_count,
+        "visitor_id":     visitor.id,
+        "image_path":     f"/{image_path.replace(chr(92), '/')}",
+        "visit_time":     visit_dt.isoformat(),
+        "guard_name":     guard_name,
+    }
+
+
+@app.get("/visitors")
+async def list_visitors(db: Session = Depends(get_db)):
+    """List all visitor records, newest first."""
+    visitors = db.query(models.Visitor).order_by(models.Visitor.visit_datetime.desc()).limit(200).all()
+    return {"success": True, "visitors": [
+        {"id": v.id,
+         "visit_datetime": v.visit_datetime.isoformat(),
+         "face_image_path": f"/{v.face_image_path}" if v.face_image_path else None,
+         "registered_by_guard": v.registered_by_guard,
+         "purpose": v.purpose}
+        for v in visitors
+    ]}
+
+
+@app.get("/visitors/today")
+async def list_visitors_today(db: Session = Depends(get_db)):
+    """List today's visitor records."""
+    today    = date.today()
+    visitors = db.query(models.Visitor).filter(
+        models.Visitor.visit_date == today
+    ).order_by(models.Visitor.visit_datetime.desc()).all()
+    return {"success": True, "count": len(visitors), "visitors": [
+        {"id": v.id,
+         "visit_datetime": v.visit_datetime.strftime("%I:%M:%S %p"),
+         "face_image_path": f"/{v.face_image_path}" if v.face_image_path else None,
+         "registered_by_guard": v.registered_by_guard,
+         "purpose": v.purpose}
+        for v in visitors
+    ]}
+
 
 @app.post("/rebuild_face_database")
 async def rebuild_face_database():

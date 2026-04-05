@@ -24,8 +24,9 @@ ARDUINO_BAUDRATE  = 115200
 
 BACKEND_TIMEOUT   = 5      # seconds for HTTP requests
 SERIAL_TIMEOUT    = 1      # seconds for serial read timeout
-RECONNECT_DELAY   = 3      # seconds between reconnect attempts
+RECONNECT_DELAY   = 1      # seconds between reconnect attempts (fast recovery)
 MAX_RECONNECTS    = 9999   # effectively unlimited
+WATCHDOG_INTERVAL = 10     # seconds between keepalive pings to Arduino
 
 # ─────────────────────────────────────────────
 # Globals
@@ -122,41 +123,50 @@ def send_arduino_command(command):
     """
     Thread-safe serial write to Arduino.
     Auto-reconnects if the connection is lost.
+    Catches ALL exception types — never lets errors propagate to callers.
     """
     global _arduino_state
 
-    with serial_lock:
-        for attempt in range(3):
-            ser = _arduino_state["ser"]
-            if ser is None or not ser.is_open:
-                log("Serial not open — reconnecting...")
-                ser = reconnect_arduino(ser)
-                _arduino_state["ser"] = ser
-                if ser is None:
-                    log("Could not reconnect to Arduino")
+    try:
+        with serial_lock:
+            for attempt in range(3):
+                ser = _arduino_state["ser"]
+                if ser is None or not ser.is_open:
+                    log("Serial not open — reconnecting...")
+                    ser = reconnect_arduino(ser)
+                    _arduino_state["ser"] = ser
+                    if ser is None:
+                        log("Could not reconnect to Arduino")
+                        return
+
+                try:
+                    ser.reset_output_buffer()        # clear any stale outgoing data
+                    ser.write(f"{command}\n".encode())
+                    ser.flush()
+                    log(f"-> Arduino: {command}")
+
+                    # Brief wait then drain any response (non-blocking)
+                    time.sleep(0.05)
+                    _drain_serial(ser)
                     return
 
-            try:
-                ser.reset_output_buffer()        # clear any stale outgoing data
-                ser.write(f"{command}\n".encode())
-                ser.flush()
-                log(f"-> Arduino: {command}")
+                except Exception as e:
+                    # Catches SerialException, OSError, termios.error, pyscard
+                    # errors, and anything else the OS or pyserial might throw.
+                    log(f"Serial write error (attempt {attempt+1}/3): {e}")
+                    try:
+                        ser.close()
+                    except Exception:
+                        pass
+                    _arduino_state["ser"] = None
+                    time.sleep(0.2)
 
-                # Brief wait then drain any response (non-blocking)
-                time.sleep(0.05)
-                _drain_serial(ser)
-                return
+            log("Failed to send command after 3 attempts")
 
-            except (serial.SerialException, OSError) as e:
-                log(f"Serial write error (attempt {attempt+1}/3): {e}")
-                try:
-                    ser.close()
-                except Exception:
-                    pass
-                _arduino_state["ser"] = None
-                time.sleep(0.2)
-
-        log("Failed to send command after 3 attempts")
+    except Exception as e:
+        # Last-resort guard — should never reach here, but prevents the
+        # exception from ever escaping into the rfid_scanner callback handler.
+        log(f"Unexpected error in send_arduino_command: {e}")
 
 
 def _drain_serial(ser):
@@ -239,7 +249,16 @@ def process_rfid_card(card_uid):
         reason  = data.get("reason", "Unknown")
         user    = data.get("user")
 
-        if action == "ALLOW" and data.get("success"):
+        if action == "VISITOR_MODE":
+            # ─── SECURITY GUARD / ADMIN CARD — VISITOR REGISTRATION MODE ───
+            guard = data.get("guard", {})
+            guard_name = guard.get("guard_name", "Security Guard")
+            log(f"ADMIN CARD: {guard_name} — Visitor Registration Mode activated")
+            # Show on OLED and beep (no gate open)
+            send_arduino_command(f"SUCCESS:{guard_name}")
+            log("Visitor mode active — waiting for visitor face scan on website")
+
+        elif action == "ALLOW" and data.get("success"):
             # ─── GRANT ACCESS ───
             log(f"VERIFIED: {user['full_name']} ({user['id_no']})")
             attendance = data.get("attendance", {})
@@ -280,12 +299,16 @@ def process_rfid_card(card_uid):
 def arduino_reader_thread():
     """
     Dedicated background thread that continuously reads from Arduino.
-    This keeps the serial buffer drained so the Arduino never blocks.
+    Keeps the serial buffer drained and sends periodic watchdog PINGs
+    so dead USB connections are detected and reconnected quickly.
     """
+    last_ping_time = time.time()
+
     while True:
         try:
             ser = _arduino_state["ser"]
             if ser and ser.is_open:
+                # ── Drain incoming data ──────────────────────────────────────
                 while ser.in_waiting:
                     line = ser.readline().decode('utf-8', errors='ignore').strip()
                     if line and not line.startswith("RFID:"):
@@ -293,10 +316,26 @@ def arduino_reader_thread():
                             log("Gate is OPEN")
                         elif "GATE_CLOSED" in line:
                             log("Gate is CLOSED")
-                        elif "System Ready" in line:
-                            log("Arduino system ready")
+                        elif "System Ready" in line or "PONG" in line:
+                            log(f"Arduino: {line}")
                         else:
                             log(f"Arduino: {line}")
+
+                # ── Watchdog PING ─────────────────────────────────────────────
+                now = time.time()
+                if now - last_ping_time >= WATCHDOG_INTERVAL:
+                    last_ping_time = now
+                    try:
+                        ser.write(b"PING\n")
+                        ser.flush()
+                    except Exception as e:
+                        log(f"Watchdog PING failed — marking connection dead: {e}")
+                        try:
+                            ser.close()
+                        except Exception:
+                            pass
+                        _arduino_state["ser"] = None
+
             time.sleep(0.05)
 
         except (serial.SerialException, OSError):

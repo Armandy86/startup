@@ -1,6 +1,6 @@
 # We now import Base directly from the database.py file since they are in the same folder.
 from database import Base
-from sqlalchemy import Column, Integer, String, DateTime, Enum as SQLAlchemyEnum, ForeignKey, Date, Text
+from sqlalchemy import Column, Integer, String, DateTime, Enum as SQLAlchemyEnum, ForeignKey, Date, Text, Boolean
 from sqlalchemy.orm import relationship
 import datetime
 from enum import Enum
@@ -80,3 +80,35 @@ class FailureType(Base):
     
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(255), nullable=False)
+
+
+# ── ADMIN / SECURITY GUARD CARDS ───────────────────────────────────────────
+class AdminCard(Base):
+    """RFID cards registered as security-guard / admin cards.
+    When one of these cards is tapped, the gate enters Visitor Registration Mode
+    instead of doing a normal face+RFID verification.
+    """
+    __tablename__ = 'admin_cards'
+
+    id           = Column(Integer, primary_key=True, index=True)
+    rfid_uid     = Column(String(50), unique=True, nullable=False)
+    guard_name   = Column(String(100), nullable=False)
+    is_active    = Column(Boolean, default=True, nullable=False)
+    created_at   = Column(DateTime, default=datetime.datetime.now, nullable=False)
+
+
+# ── VISITOR LOG ─────────────────────────────────────────────────────────────
+class Visitor(Base):
+    """Records of visitors registered by a security guard.
+    Each row stores the visitor's face screenshot and basic metadata.
+    """
+    __tablename__ = 'visitors'
+
+    id                  = Column(Integer, primary_key=True, index=True)
+    visit_datetime      = Column(DateTime, default=datetime.datetime.now, nullable=False)
+    visit_date          = Column(Date, default=datetime.date.today, nullable=False)
+    face_image_path     = Column(String(255), nullable=True)   # path under static/
+    registered_by_guard = Column(String(100), nullable=True)   # guard's display name
+    registered_by_rfid  = Column(String(50),  nullable=True)   # guard's RFID UID
+    purpose             = Column(String(255), nullable=True)
+    notes               = Column(String(500), nullable=True)

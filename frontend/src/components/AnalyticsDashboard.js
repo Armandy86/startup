@@ -343,10 +343,13 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
     };
   }, []);
 
-  // Update local stats when props change
+  // Update local stats when props change.
+  // Merge (don't replace) so a partial WebSocket broadcast from the parent
+  // can't wipe out fields like `total_exit` / `total_logs` — otherwise the
+  // card would briefly flash 0 until the next REST refresh arrives.
   useEffect(() => {
     if (stats) {
-      setLocalStats(stats);
+      setLocalStats(prev => ({ ...prev, ...stats }));
     }
   }, [stats]);
 
@@ -449,6 +452,35 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
   const handleRFIDDetected = async (rfidData) => {
     setRfidDetected(rfidData.rfid_uid);
     setRfidUser(rfidData.user);
+
+    // ── GUARD / ADMIN CARD ──────────────────────────────────────────────
+    // The backend has already activated Visitor Mode and broadcast it over
+    // the WebSocket (handled by Dashboard.js → setVisitorMode). Here we
+    // just give the operator quick on-screen feedback and reset the
+    // scanner so the guard can register visitors right away. Crucially we
+    // must NOT fall through to the "unauthorized" branch below, which
+    // would log this card as a failed scan.
+    if (rfidData && rfidData.is_guard === true) {
+      const guardName = rfidData.guard?.guard_name || 'Security Guard';
+      updateCameraStatus(
+        `Visitor Mode activated by ${guardName}`,
+        'visitor'
+      );
+      // Clear any leftover face-scan state so the visitor flow starts clean.
+      setTimeout(() => {
+        setTestResult(null);
+        setRfidDetected(null);
+        setRfidUser(null);
+        window.faceRecognitionResult = null;
+        setFaceScanned(false);
+        setScannedUserName('');
+        if (cameraWindowRef.current && !cameraWindowRef.current.closed) {
+          const video = cameraWindowRef.current.document.getElementById('cameraVideo');
+          if (video) startContinuousFaceRecognition(video);
+        }
+      }, SCAN_RESTART_DELAY_MS);
+      return;
+    }
 
     // ── UNAUTHORIZED / UNKNOWN CARD ─────────────────────────────────────
     // The scanner bubbles up cards whose UID isn't registered so the UI can

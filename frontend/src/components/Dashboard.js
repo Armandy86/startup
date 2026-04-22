@@ -8,6 +8,8 @@ import AnalyticsDashboard from './AnalyticsDashboard';
 function Dashboard({ onLogout }) {
   const [stats, setStats] = useState({
     total_entries: 0,
+    total_exit: 0,
+    total_logs: 0,
     students_entered: 0,
     staff_entered: 0,
     failed_scans: 0,
@@ -87,7 +89,11 @@ function Dashboard({ onLogout }) {
         
         const data = JSON.parse(event.data);
         if (data.stats) {
-          setStats(data.stats);
+          // Merge (don't replace) so a broadcast that omits any stat field
+          // (e.g. total_exit / total_logs from an older server build) can
+          // never wipe out the values we already have on screen. With the
+          // current backend this is just a defensive safety net.
+          setStats(prev => ({ ...prev, ...data.stats }));
         }
         if (data.latest_scan) {
           if (recognitionTimer.current) {

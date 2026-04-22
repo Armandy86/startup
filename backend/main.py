@@ -592,53 +592,10 @@ async def get_attendance_stats(date: str = None, db: Session = Depends(get_db)):
         else:
             date = datetime.strptime(date, "%Y-%m-%d").date()
 
-        logs = (
-            db.query(models.AttendanceLog)
-            .filter(models.AttendanceLog.log_date == date)
-            .all()
-        )
-
-        total_entries = 0
-        total_exit = 0
-        students_entered = 0
-        staff_entered = 0
-
-        for log in logs:
-            # Only TIME IN rows are "entries". TIME OUT rows are counted separately.
-            is_entry = (
-                log.log_type == models.LogTypeEnum.time_in
-                if log.log_type is not None
-                else True  # legacy safety: untagged rows default to TIME IN
-            )
-            if is_entry:
-                total_entries += 1
-                try:
-                    if log.user and log.user.role:
-                        if log.user.role.value == 'student':
-                            students_entered += 1
-                        elif log.user.role.value == 'staff':
-                            staff_entered += 1
-                except Exception:
-                    pass
-            else:
-                total_exit += 1
-
-        total_logs = total_entries + total_exit
-
-        failed_scans = db.query(models.FailedScan).filter(
-            models.FailedScan.timestamp >= datetime.combine(date, datetime.min.time()),
-            models.FailedScan.timestamp < datetime.combine(date + timedelta(days=1), datetime.min.time())
-        ).count()
-
-        stats = {
-            "total_entries": total_entries,
-            "total_exit": total_exit,
-            "total_logs": total_logs,
-            "students_entered": students_entered,
-            "staff_entered": staff_entered,
-            "failed_scans": failed_scans,
-            "date": date.isoformat(),
-        }
+        # Delegate to the shared helper so REST and WebSocket payloads
+        # always agree on shape and semantics.
+        stats = compute_daily_stats(db, date)
+        stats["date"] = date.isoformat()
 
         print(f"📊 Stats for {date}: {stats}")
         return stats
@@ -1374,6 +1331,85 @@ async def log_failed_scan_endpoint(
             "message": str(e)
         }
 
+def compute_daily_stats(db, day=None) -> dict:
+    """
+    Single source of truth for the dashboard stat payload.
+
+    Returns the SAME shape as `/get_attendance_stats`, including `total_exit`
+    and `total_logs`. All WebSocket broadcasts must use this helper so the
+    website doesn't receive a partial payload (which would briefly render
+    `total_exit`/`total_logs` as 0 until the next REST refresh).
+
+    Semantics (matching `/get_attendance_stats`):
+      total_entries    → successful TIME IN rows today
+      total_exit       → successful TIME OUT rows today
+      total_logs       → total_entries + total_exit
+      students_entered → TIME IN rows today where user.role == student
+      staff_entered    → TIME IN rows today where user.role == staff
+      failed_scans     → failed scan attempts today
+    """
+    if day is None:
+        day = date.today()
+
+    try:
+        logs = (
+            db.query(models.AttendanceLog)
+            .filter(models.AttendanceLog.log_date == day)
+            .all()
+        )
+
+        total_entries = 0
+        total_exit = 0
+        students_entered = 0
+        staff_entered = 0
+
+        for log in logs:
+            # Legacy rows without a log_type default to TIME IN.
+            is_entry = (
+                log.log_type == models.LogTypeEnum.time_in
+                if log.log_type is not None
+                else True
+            )
+            if is_entry:
+                total_entries += 1
+                try:
+                    if log.user and log.user.role:
+                        if log.user.role.value == 'student':
+                            students_entered += 1
+                        elif log.user.role.value == 'staff':
+                            staff_entered += 1
+                except Exception:
+                    pass
+            else:
+                total_exit += 1
+
+        total_logs = total_entries + total_exit
+
+        failed_scans = db.query(models.FailedScan).filter(
+            models.FailedScan.timestamp >= datetime.combine(day, datetime.min.time()),
+            models.FailedScan.timestamp < datetime.combine(day + timedelta(days=1), datetime.min.time())
+        ).count()
+
+        return {
+            "total_entries": total_entries,
+            "total_exit": total_exit,
+            "total_logs": total_logs,
+            "students_entered": students_entered,
+            "staff_entered": staff_entered,
+            "failed_scans": failed_scans,
+        }
+    except Exception as e:
+        print(f"❌ compute_daily_stats failed: {e}")
+        return {
+            "total_entries": 0,
+            "total_exit": 0,
+            "total_logs": 0,
+            "students_entered": 0,
+            "staff_entered": 0,
+            "failed_scans": 0,
+        }
+
+
 async def broadcast_to_arduino(command: str):
     """
     Broadcast command to Arduino via WebSocket connections
@@ -1397,25 +1433,10 @@ async def broadcast_scan_result(user_data: dict, attendance_data: dict, db):
     the website updates from the SINGLE authoritative decision rather than
     from a parallel /verify_face_first call that may race.
     """
-    today = date.today()
-    try:
-        total_entries = db.query(models.AttendanceLog).filter(
-            models.AttendanceLog.log_date == today
-        ).count()
-        student_entries = db.query(models.AttendanceLog).join(models.User).filter(
-            models.AttendanceLog.log_date == today,
-            models.User.role == models.RoleEnum.student
-        ).count()
-        staff_entries = db.query(models.AttendanceLog).join(models.User).filter(
-            models.AttendanceLog.log_date == today,
-            models.User.role == models.RoleEnum.staff
-        ).count()
-        failed_scans = db.query(models.FailedScan).filter(
-            models.FailedScan.timestamp >= datetime.combine(today, datetime.min.time()),
-            models.FailedScan.timestamp < datetime.combine(today + timedelta(days=1), datetime.min.time())
-        ).count()
-    except Exception:
-        total_entries = student_entries = staff_entries = failed_scans = 0
+    # Use the shared helper so the payload always contains the FULL stat
+    # object (including total_exit / total_logs). Missing fields would
+    # otherwise flash to 0 on the dashboard until the next REST refresh.
+    stats = compute_daily_stats(db)
 
     latest_scan = {
         "full_name": user_data.get("full_name", "Unknown"),
@@ -1429,12 +1450,7 @@ async def broadcast_scan_result(user_data: dict, attendance_data: dict, db):
     }
 
     payload = {
-        "stats": {
-            "total_entries": total_entries,
-            "students_entered": student_entries,
-            "staff_entered": staff_entries,
-            "failed_scans": failed_scans,
-        },
+        "stats": stats,
         "latest_scan": latest_scan,
     }
 
@@ -1963,17 +1979,10 @@ def recognition_thread_worker(loop: asyncio.AbstractEventLoop, websocket: WebSoc
         
         # Check if we're still in the 3-second delay period
         if not scanning_started and time.time() - delay_start < 3:
-            # During delay period: send stats but don't process faces
-            today = date.today()
-            total_entries_today = db.query(models.AttendanceLog).filter(models.AttendanceLog.log_date == today).count()
-            student_entries_today = db.query(models.AttendanceLog).join(models.User).filter(models.AttendanceLog.log_date == today, models.User.role == models.RoleEnum.student).count()
-            staff_entries_today = db.query(models.AttendanceLog).join(models.User).filter(models.AttendanceLog.log_date == today, models.User.role == models.RoleEnum.staff).count()
-            failed_scans_today = db.query(models.FailedScan).filter(
-                models.FailedScan.timestamp >= datetime.combine(today, datetime.min.time()),
-                models.FailedScan.timestamp < datetime.combine(today + timedelta(days=1), datetime.min.time())
-            ).count()
-            
-            payload = {"stats": {"total_entries": total_entries_today, "students_entered": student_entries_today, "staff_entered": staff_entries_today, "failed_scans": failed_scans_today}, "latest_scan": None}
+            # During delay period: send stats but don't process faces.
+            # Use the shared helper so total_exit / total_logs are always
+            # present (partial payloads would briefly flash to 0 on the UI).
+            payload = {"stats": compute_daily_stats(db), "latest_scan": None}
             if not shutdown_event.is_set():
                 asyncio.run_coroutine_threadsafe(websocket.send_json(payload), loop)
             time.sleep(0.1)
@@ -2018,18 +2027,9 @@ def recognition_thread_worker(loop: asyncio.AbstractEventLoop, websocket: WebSoc
                         # Parity-based TIME IN / TIME OUT — only successful taps alternate.
                         status_message, log_time = record_successful_attendance(db, user.id, current_time)
                         latest_scan_data = {"full_name": user.full_name, "id_no": user.id_no, "image_path": user.image_path, "role": user.role.value, "department": user.department.name if user.department else "Unknown", "status": status_message, "log_time": log_time}
-            today = date.today()
-            total_entries_today = db.query(models.AttendanceLog).filter(models.AttendanceLog.log_date == today).count()
-            student_entries_today = db.query(models.AttendanceLog).join(models.User).filter(models.AttendanceLog.log_date == today, models.User.role == models.RoleEnum.student).count()
-            staff_entries_today = db.query(models.AttendanceLog).join(models.User).filter(models.AttendanceLog.log_date == today, models.User.role == models.RoleEnum.staff).count()
-            
-            # Get failed scans count for today
-            failed_scans_today = db.query(models.FailedScan).filter(
-                models.FailedScan.timestamp >= datetime.combine(today, datetime.min.time()),
-                models.FailedScan.timestamp < datetime.combine(today + timedelta(days=1), datetime.min.time())
-            ).count()
-            
-            payload = {"stats": {"total_entries": total_entries_today, "students_entered": student_entries_today, "staff_entered": staff_entries_today, "failed_scans": failed_scans_today}, "latest_scan": latest_scan_data}
+            # Shared helper guarantees the full stat object (incl. total_exit
+            # and total_logs) so the dashboard never flashes stale zeros.
+            payload = {"stats": compute_daily_stats(db), "latest_scan": latest_scan_data}
             if not shutdown_event.is_set():
                 asyncio.run_coroutine_threadsafe(websocket.send_json(payload), loop)
             time.sleep(0.1)
@@ -2189,13 +2189,53 @@ async def detect_rfid_card():
 
 @app.get("/users/by-rfid/{rfid_uid}")
 async def get_user_by_rfid(rfid_uid: str, db: Session = Depends(get_db)):
-    """Get user by RFID UID"""
+    """
+    Look up a card UID.
+
+    Checks the AdminCard table FIRST so that tapping a registered
+    security-guard card on the dashboard flow (which goes through this
+    endpoint, not /verify_gate_entry) correctly activates Visitor
+    Registration Mode instead of being reported as "Unauthorized".
+
+    Returns one of:
+      { success: true,  is_guard: true,  guard: {...} }   # admin / guard card
+      { success: true,  user: {...} }                      # regular user
+      { success: false, error: "User not found" }          # unknown UID
+    """
     try:
+        # ── Guard / admin card? ──────────────────────────────────────────────
+        admin_card = db.query(models.AdminCard).filter(
+            models.AdminCard.rfid_uid == rfid_uid,
+            models.AdminCard.is_active == True
+        ).first()
+        if admin_card:
+            print(f"👮 Guard card tapped on dashboard by {admin_card.guard_name} ({rfid_uid}) — entering Visitor Mode")
+            activate_visitor_mode(admin_card.guard_name, rfid_uid)
+            await broadcast_visitor_mode(
+                active=True,
+                guard_name=admin_card.guard_name,
+                guard_rfid=rfid_uid,
+            )
+            return {
+                "success": True,
+                "is_guard": True,
+                "action": "VISITOR_MODE",
+                "guard": {
+                    "guard_name": admin_card.guard_name,
+                    "rfid_uid": rfid_uid,
+                },
+                # `user` is None so existing frontend checks that require a
+                # user object still short-circuit cleanly — the `is_guard`
+                # flag is the new, explicit signal.
+                "user": None,
+            }
+
+        # ── Regular user ─────────────────────────────────────────────────────
         user = db.query(models.User).filter(models.User.rfid_uid == rfid_uid).first()
-        
+
         if not user:
             return {"error": "User not found", "success": False}
-        
+
         user_data = {
             "id_no": user.id_no,
             "full_name": user.full_name,
@@ -2205,9 +2245,9 @@ async def get_user_by_rfid(rfid_uid: str, db: Session = Depends(get_db)):
             "image_path": user.image_path,
             "rfid_uid": user.rfid_uid
         }
-        
+
         return {"user": user_data, "success": True}
-        
+
     except Exception as e:
         return {"error": str(e), "success": False}
 
@@ -2522,21 +2562,9 @@ async def register_visitor(
         "log_time":     visit_dt.strftime("%I:%M:%S %p"),
         "failure_reason": None,
     }
-    # Gather current stats
-    total_entries   = db.query(models.AttendanceLog).filter(models.AttendanceLog.log_date == today).count()
-    student_entries = db.query(models.AttendanceLog).join(models.User).filter(
-        models.AttendanceLog.log_date == today, models.User.role == models.RoleEnum.student).count()
-    staff_entries   = db.query(models.AttendanceLog).join(models.User).filter(
-        models.AttendanceLog.log_date == today, models.User.role == models.RoleEnum.staff).count()
-    today_start  = datetime(today.year, today.month, today.day, 0, 0, 0)
-    today_end    = datetime(today.year, today.month, today.day, 23, 59, 59)
-    failed_scans = db.query(models.FailedScan).filter(
-        models.FailedScan.timestamp >= today_start,
-        models.FailedScan.timestamp <= today_end,
-    ).count()
+    # Shared stats helper (includes total_exit / total_logs).
     payload = {
-        "stats": {"total_entries": total_entries, "students_entered": student_entries,
-                  "staff_entered": staff_entries, "failed_scans": failed_scans},
+        "stats": compute_daily_stats(db, today),
         "latest_scan": visitor_scan,
     }
     for ws in rfid_websocket_connections.copy():

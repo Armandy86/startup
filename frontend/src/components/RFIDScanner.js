@@ -145,7 +145,23 @@ function RFIDScanner({ onRFIDDetected, onError, onStartScanning, onStopScanning 
             const userResponse = await fetch(`http://localhost:8000/users/by-rfid/${cardUID}`);
             if (userResponse.ok) {
               const userData = await userResponse.json();
-              if (userData.success && userData.user) {
+              if (userData.success && userData.is_guard) {
+                // Guard / admin card — backend already flipped the system
+                // into Visitor Registration Mode and broadcast it. Surface
+                // a success message and tell the parent it's a guard card
+                // (so it doesn't get logged as a failed scan).
+                const guardName = userData.guard?.guard_name || 'Security Guard';
+                setScanStatus(`Visitor mode activated by ${guardName}`);
+                if (onRFIDDetected) {
+                  console.log('👮 Guard card detected — visitor mode activated:', guardName);
+                  onRFIDDetected({
+                    rfid_uid: cardUID,
+                    user: null,
+                    is_guard: true,
+                    guard: userData.guard,
+                  });
+                }
+              } else if (userData.success && userData.user) {
                 setScanStatus(`Card detected: ${userData.user.full_name}`);
                 if (onRFIDDetected) {
                   console.log('🎉 Calling onRFIDDetected with:', userData.user);

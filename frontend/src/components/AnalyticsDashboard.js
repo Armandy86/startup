@@ -7,7 +7,22 @@ import RFIDScanner from './RFIDScanner';
 import AuditRetentionModal from './AuditRetentionModal';
 import ExportModal from './ExportModal';
 import RecentLogs from './RecentLogs';
+import LiveCameraPanel from './LiveCameraPanel';
 import './AnalyticsDashboard.css';
+
+// ── Tunables ───────────────────────────────────────────────────────────────
+// How long a scan-result card stays on screen (controlled solely by the
+// result-queue's auto-remove timer). Applies to both successful and failed
+// scans so users can read the details before it rolls off the queue.
+const SCAN_RESULT_DISPLAY_MS = 10000;
+
+// How long we wait before resetting ephemeral scan state (faceScanned,
+// testResult, rfidDetected, …) and restarting the face-scanning loop.
+// Deliberately short so the scanner is live again almost immediately —
+// the previous user's result CARD remains on screen via the queue's own
+// independent timer, so there's no conflict between "result still visible"
+// and "ready for next user". Multiple people can tap back-to-back.
+const SCAN_RESTART_DELAY_MS = 600;
 
 function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visitorMode }) {
   const [users, setUsers] = useState([]);
@@ -45,6 +60,12 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
 
   // Bumped whenever a new scan happens so <RecentLogs /> refreshes immediately.
   const [logsRefreshKey, setLogsRefreshKey] = useState(0);
+
+  // Toggles the inline "Live Camera" panel on the left side of the dashboard.
+  // When true, the layout switches to a split view (camera + dashboard).
+  // When false, the dashboard renders at full width as before.
+  const [liveCameraOpen, setLiveCameraOpen] = useState(false);
+  const toggleLiveCamera = () => setLiveCameraOpen((prev) => !prev);
 
   // Which summary card is active as a filter for the Recent Logs list.
   // Allowed values map directly to the stat cards:
@@ -428,7 +449,61 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
   const handleRFIDDetected = async (rfidData) => {
     setRfidDetected(rfidData.rfid_uid);
     setRfidUser(rfidData.user);
-    
+
+    // ── UNAUTHORIZED / UNKNOWN CARD ─────────────────────────────────────
+    // The scanner bubbles up cards whose UID isn't registered so the UI can
+    // clearly say "this specific ID was rejected" instead of silently
+    // falling back to whichever face was just recognized. We:
+    //   1. Log a failed scan with the actual scanned UID.
+    //   2. Render a MISMATCH card that DISPLAYS the scanned UID.
+    if (rfidData && (rfidData.unauthorized === true || rfidData.user === null)) {
+      try {
+        await fetch('http://localhost:8000/log_failed_scan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            scanned_id: rfidData.rfid_uid,
+            failure_type: 'ID Not Found',
+            failure_reason: `Unauthorized RFID: ${rfidData.rfid_uid}`,
+          }),
+        });
+      } catch (e) {
+        console.error('Failed to log unauthorized RFID:', e);
+      }
+
+      setTestResult({
+        status: 'UNAUTHORIZED_ID',
+        isRFIDMode: true,
+        rfid_uid: rfidData.rfid_uid,
+        scanned_id: rfidData.rfid_uid,
+      });
+
+      updateCameraStatus(
+        `UNAUTHORIZED ID — card ${rfidData.rfid_uid} is not registered`,
+        'error'
+      );
+
+      setTimeout(() => { fetchCurrentStats(); }, 100);
+
+      // Reset ephemeral state + restart scanner quickly — the card stays
+      // in the queue independently for SCAN_RESULT_DISPLAY_MS.
+      setTimeout(() => {
+        setTestResult(null);
+        setRfidDetected(null);
+        setRfidUser(null);
+        window.faceRecognitionResult = null;
+        setFaceScanned(false);
+        setScannedUserName('');
+        updateCameraStatus('Ready for next person - Show your face to the camera');
+        if (cameraWindowRef.current && !cameraWindowRef.current.closed) {
+          const video = cameraWindowRef.current.document.getElementById('cameraVideo');
+          if (video) startContinuousFaceRecognition(video);
+        }
+      }, SCAN_RESTART_DELAY_MS);
+
+      return;
+    }
+
     // Get the stored face recognition result
     const faceResult = window.faceRecognitionResult;
     
@@ -471,12 +546,16 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
                 
                 // CHECK backend response - only show SUCCESS if backend confirms
                 if (verificationResult.status === 'MISMATCH_WARNING') {
-                  // Backend detected mismatch during re-verification
+                  // Backend detected mismatch during re-verification.
+                  // We attach `scanned_id` so the UI prominently shows the
+                  // ID that was actually tapped (not the recognized face's).
                   setTestResult({
                     status: 'MISMATCH_WARNING',
                     user: rfidData.user,
                     recognized_user: verificationResult.recognized_user || faceResult.user,
                     scanned_user: rfidData.user,
+                    scanned_id: rfidData.user.id_no,
+                    rfid_uid: rfidData.rfid_uid,
                     isRFIDMode: true
                   });
                   
@@ -486,6 +565,7 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
                     fetchCurrentStats();
                   }, 100);
                   
+                  // Quick reset — card lingers in the queue independently.
                   setTimeout(() => {
                     setTestResult(null);
                     setRfidDetected(null);
@@ -494,12 +574,12 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
                     setScannedUserName('');
                     window.faceRecognitionResult = null;
                     updateCameraStatus('Ready for next person - Show your face to the camera');
-                    
+
                     if (cameraWindowRef.current && !cameraWindowRef.current.closed) {
                       const v = cameraWindowRef.current.document.getElementById('cameraVideo');
                       if (v) startContinuousFaceRecognition(v);
                     }
-                  }, 5000);
+                  }, SCAN_RESTART_DELAY_MS);
                 } else {
                   // SUCCESS - Face and ID verified
                   const userData = verificationResult.user || rfidData.user || faceResult.user;
@@ -520,6 +600,9 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
                     fetchCurrentStats();
                   }, 100);
                   
+                  // Quick restart so the next user can scan immediately.
+                  // The success card stays in the queue for the full display
+                  // window on its own.
                   setTimeout(() => {
                     setTestResult(null);
                     setRfidDetected(null);
@@ -528,12 +611,11 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
                     setScannedUserName('');
                     window.faceRecognitionResult = null;
                     updateCameraStatus('Ready for next person - Show your face to the camera');
-                    // Restart recognition for the next person
                     if (cameraWindowRef.current && !cameraWindowRef.current.closed) {
                       const v = cameraWindowRef.current.document.getElementById('cameraVideo');
                       if (v) startContinuousFaceRecognition(v);
                     }
-                  }, 5000);
+                  }, SCAN_RESTART_DELAY_MS);
                 }
               }, 'image/jpeg');
             }
@@ -552,16 +634,16 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
           window.faceRecognitionResult = null;
           setFaceScanned(false);
           setScannedUserName('');
-          
+
           updateCameraStatus('Ready for next person - Show your face to the camera');
-          
+
           if (cameraWindowRef.current && !cameraWindowRef.current.closed) {
             const video = cameraWindowRef.current.document.getElementById('cameraVideo');
             if (video) {
               startContinuousFaceRecognition(video);
             }
           }
-        }, 5000);
+        }, SCAN_RESTART_DELAY_MS);
       } else {
         
         if (faceTimeoutRef.current) {
@@ -589,6 +671,10 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
           user: rfidData.user, // Show ID card user info
           recognized_user: faceResult.user, // Store face for error message
           scanned_user: rfidData.user,
+          // Include the actual scanned/tapped ID so the failure card can
+          // display "ID Used: <id_no>" instead of a generic "Unknown".
+          scanned_id: rfidData.user.id_no,
+          rfid_uid: rfidData.rfid_uid,
           isRFIDMode: true
         });
         
@@ -598,6 +684,7 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
           fetchCurrentStats();
         }, 100);
         
+        // Quick restart — failed card stays in the queue independently.
         setTimeout(() => {
           setTestResult(null);
           setRfidDetected(null);
@@ -605,16 +692,16 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
           window.faceRecognitionResult = null;
           setFaceScanned(false);
           setScannedUserName('');
-          
+
           updateCameraStatus('Ready for next person - Show your face to the camera');
-          
+
           if (cameraWindowRef.current && !cameraWindowRef.current.closed) {
             const video = cameraWindowRef.current.document.getElementById('cameraVideo');
             if (video) {
               startContinuousFaceRecognition(video);
             }
           }
-        }, 5000);
+        }, SCAN_RESTART_DELAY_MS);
       }
     } else {
       updateCameraStatus('Error - Please try again', 'error');
@@ -1239,9 +1326,10 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
           const formattedResult = formatRFIDTestResult(result, user);
           setTestResult(formattedResult);
           
-          // Clear RFID mode and result after successful verification
+          // Release ephemeral RFID/scan state quickly so the next user isn't
+          // blocked by a lingering "in progress" flag. The result CARD stays
+          // on screen via the result-queue for the full display window.
           if (result.status === 'SUCCESS') {
-            // Auto-clear after 5 seconds to prepare for next user
             setTimeout(() => {
               setIsRFIDMode(false);
               setRfidDetected(null);
@@ -1249,13 +1337,12 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
               setSelectedUserId('');
               setTestResult(null);
               console.log('Cleared result - Ready for next user');
-            }, 5000);
+            }, SCAN_RESTART_DELAY_MS);
           } else {
-            // For failed attempts, clear after 5 seconds
             setTimeout(() => {
               setTestResult(null);
               console.log('Cleared failed result - Ready for next user');
-            }, 5000);
+            }, SCAN_RESTART_DELAY_MS);
           }
           
           // Update stats
@@ -1290,32 +1377,54 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
       };
         return formattedResult;
     } else if (result.status === 'MISMATCH_WARNING') {
-      // New status from face-first verification
+      // Registered card, but the face on camera doesn't match its owner.
+      // Show the TAPPED card's identity (not the recognized face) so the
+      // operator can see exactly which ID was misused.
+      const tappedId = result.scanned_id || rfidUser?.id_no || rfidDetected || 'Unknown';
       return {
         status: 'FAILED',
-        full_name: result.recognized_user?.full_name || rfidUser.full_name,
-        id_no: result.recognized_user?.id_no || rfidUser.id_no,
-        department: result.recognized_user?.department || rfidUser.department,
-        role: result.recognized_user?.role || rfidUser.role,
-        image_path: result.recognized_user?.image_path || rfidUser.image_path,
+        full_name: rfidUser?.full_name || 'UNAUTHORIZED',
+        id_no: tappedId,
+        department: rfidUser?.department || 'ID / FACE MISMATCH',
+        role: rfidUser?.role || 'Unknown',
+        image_path: rfidUser?.image_path || '/static/images/urioslogo.jpg',
         log_time: currentTime,
-        failure_reason: `Face Mismatch - ID Used: ${result.scanned_id || rfidUser.id_no}`,
+        failure_reason: `The ID is unauthorized or unmatch — ID Used: ${tappedId}`,
         isRFIDMode: true,
-        rfid_uid: rfidDetected
+        rfid_uid: rfidDetected,
+        scanned_id: tappedId
       };
     } else if (result.status === 'MISMATCH') {
-      // Legacy status from old endpoint
+      // Legacy status from old endpoint — same idea: show the tapped card.
+      const tappedId = result.scanned_user?.id_no || rfidUser?.id_no || rfidDetected || 'Unknown';
       return {
         status: 'FAILED',
-        full_name: result.scanned_user?.full_name || rfidUser.full_name,
-        id_no: result.scanned_user?.id_no || rfidUser.id_no,
-        department: result.scanned_user?.department || rfidUser.department,
-        role: result.scanned_user?.role || rfidUser.role,
-        image_path: result.scanned_user?.image_path || rfidUser.image_path,
+        full_name: result.scanned_user?.full_name || rfidUser?.full_name || 'UNAUTHORIZED',
+        id_no: tappedId,
+        department: result.scanned_user?.department || rfidUser?.department || 'ID / FACE MISMATCH',
+        role: result.scanned_user?.role || rfidUser?.role || 'Unknown',
+        image_path: result.scanned_user?.image_path || rfidUser?.image_path || '/static/images/urioslogo.jpg',
         log_time: currentTime,
-        failure_reason: `Face Mismatch - ID Used: ${result.scanned_user?.id_no || rfidUser.id_no}`,
+        failure_reason: `The ID is unauthorized or unmatch — ID Used: ${tappedId}`,
         isRFIDMode: true,
-        rfid_uid: rfidDetected
+        rfid_uid: rfidDetected,
+        scanned_id: tappedId
+      };
+    } else if (result.status === 'UNAUTHORIZED_ID') {
+      // Unknown RFID UID — not registered in the database at all.
+      const tappedId = result.scanned_id || result.rfid_uid || rfidDetected || 'Unknown';
+      return {
+        status: 'FAILED',
+        full_name: 'UNAUTHORIZED',
+        id_no: tappedId,
+        department: 'ID NOT REGISTERED',
+        role: 'Unknown',
+        image_path: '/static/images/urioslogo.jpg',
+        log_time: currentTime,
+        failure_reason: `The ID is unauthorized or unmatch — ID Used: ${tappedId}`,
+        isRFIDMode: true,
+        rfid_uid: tappedId,
+        scanned_id: tappedId
       };
     } else if (result.status === 'FAIL_FACE_NOT_RECOGNIZED') {
       // New status from face-first verification
@@ -1803,7 +1912,8 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
         // Refresh failed scans stats
         fetchCurrentStats();
         
-        // Clear result and start new cycle after 5 seconds
+        // Quick restart — the failed-scan card stays in the queue for the
+        // full display window on its own, but the scanner resumes right away.
         setTimeout(() => {
           setTestResult(null);
           updateCameraStatus('Ready - Show your face to the camera');
@@ -1814,7 +1924,7 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
               startContinuousFaceRecognition(video);
             }
           }
-        }, 5000);
+        }, SCAN_RESTART_DELAY_MS);
       } else if (result.status === 'FAIL_SPOOFING_DETECTED') {
         // IMPORTANT: During continuous scanning, liveness failures are often false positives
         // (bad lighting, motion blur, etc.) - DON'T show error card, just silently retry
@@ -1847,7 +1957,7 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
           log_time: new Date().toLocaleTimeString(),
         });
         
-        // Clear and retry after 4 seconds
+        // Quick restart — phone-detected card stays in the queue on its own.
         setTimeout(() => {
           setTestResult(null);
           updateCameraStatus('Ready - Show your face to the camera');
@@ -1855,7 +1965,7 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
             const video = cameraWindowRef.current.document.getElementById('cameraVideo');
             if (video) startContinuousFaceRecognition(video);
           }
-        }, 4000);
+        }, SCAN_RESTART_DELAY_MS);
       } else {
         // Unknown status - silently retry
         updateCameraStatus('Ready - Show your face to the camera');
@@ -1890,19 +2000,58 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
 
     // Handle RFID results - format them properly
     if (testResult.isRFIDMode) {
-      // Check if data is nested under 'user' property or at top level
+      const currentTime = new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
+
+      // ── UNAUTHORIZED / UNKNOWN CARD ─────────────────────────────────
+      // Card UID isn't registered at all — show the tapped UID clearly.
+      if (testResult.status === 'UNAUTHORIZED_ID') {
+        const tappedId = testResult.scanned_id || testResult.rfid_uid || 'Unknown';
+        return {
+          full_name: 'UNAUTHORIZED',
+          id_no: tappedId,
+          department: 'ID NOT REGISTERED',
+          image_path: '/static/images/urioslogo.jpg',
+          status: 'FAILED',
+          failure_reason: `The ID is unauthorized or unmatch — ID Used: ${tappedId}`,
+          log_time: currentTime,
+          isRFIDMode: true,
+          rfid_uid: tappedId,
+        };
+      }
+
+      // ── MISMATCH (face + registered card don't match) ───────────────
+      // Prefer showing the tapped card's identity, not the recognized face.
+      if (testResult.status === 'MISMATCH_WARNING' || testResult.status === 'MISMATCH') {
+        const source = testResult.scanned_user || testResult.user || {};
+        const tappedId = testResult.scanned_id || source.id_no || testResult.rfid_uid || 'Unknown';
+        return {
+          full_name: source.full_name || 'UNAUTHORIZED',
+          id_no: tappedId,
+          department: source.department || 'ID / FACE MISMATCH',
+          image_path: source.image_path || '/static/images/urioslogo.jpg',
+          status: 'FAILED',
+          failure_reason: `The ID is unauthorized or unmatch — ID Used: ${tappedId}`,
+          log_time: currentTime,
+          isRFIDMode: true,
+          rfid_uid: testResult.rfid_uid || tappedId,
+        };
+      }
+
+      // ── Regular RFID success / attendance flow ──────────────────────
       const userData = testResult.user || testResult;
       const attendanceData = testResult.attendance || {};
-      
+
       return {
         full_name: userData.full_name || testResult.full_name || 'Unknown',
         id_no: userData.id_no || testResult.id_no || 'Unknown',
         department: userData.department || testResult.department || 'Unknown',
         image_path: userData.image_path || testResult.image_path || '/static/images/placeholder.jpg',
         status: attendanceData.action || testResult.status || 'TIME IN',
-        log_time: attendanceData.time || testResult.log_time || new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}),
+        log_time: attendanceData.time || testResult.log_time || currentTime,
         failure_reason: testResult.failure_reason || null,
-        id_verified: testResult.id_verified
+        id_verified: testResult.id_verified,
+        isRFIDMode: true,
+        rfid_uid: testResult.rfid_uid,
       };
     }
 
@@ -1930,27 +2079,46 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
           log_time: testResult.attendance?.time || new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}),
           id_verified: testResult.id_verified
         };
-      case 'MISMATCH_WARNING':
-        // New status from face-first verification
+      case 'UNAUTHORIZED_ID': {
+        const tappedId = testResult.scanned_id || testResult.rfid_uid || 'Unknown';
         return {
-          full_name: testResult.recognized_user ? testResult.recognized_user.full_name : 'XXXXXXXXXX',
-          id_no: testResult.recognized_user ? testResult.recognized_user.id_no : 'XXXXXXXXXX',
-          department: testResult.recognized_user ? testResult.recognized_user.department : 'FACE/ID MISMATCH',
-          image_path: testResult.recognized_user ? testResult.recognized_user.image_path : '/static/images/placeholder.jpg',
+          full_name: 'UNAUTHORIZED',
+          id_no: tappedId,
+          department: 'ID NOT REGISTERED',
+          image_path: '/static/images/urioslogo.jpg',
           status: 'FAILED',
-          failure_reason: `Face Mismatch - ID Used: ${testResult.scanned_id || 'Unknown'}`,
+          failure_reason: `The ID is unauthorized or unmatch — ID Used: ${tappedId}`,
           log_time: new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})
         };
-      case 'MISMATCH':
+      }
+      case 'MISMATCH_WARNING': {
+        // Always show the TAPPED id (scanned_user / scanned_id), not the
+        // recognized face — this is what the operator actually needs to see.
+        const source = testResult.scanned_user || testResult.user || {};
+        const tappedId = testResult.scanned_id || source.id_no || testResult.rfid_uid || 'Unknown';
         return {
-          full_name: testResult.scanned_user ? testResult.scanned_user.full_name : 'XXXXXXXXXX',
-          id_no: testResult.scanned_user ? testResult.scanned_user.id_no : 'XXXXXXXXXX',
-          department: testResult.scanned_user ? testResult.scanned_user.department : 'FACE MISMATCH',
-          image_path: testResult.scanned_user ? testResult.scanned_user.image_path : '/static/images/placeholder.jpg',
+          full_name: source.full_name || 'UNAUTHORIZED',
+          id_no: tappedId,
+          department: source.department || 'ID / FACE MISMATCH',
+          image_path: source.image_path || '/static/images/urioslogo.jpg',
           status: 'FAILED',
-          failure_reason: `Face Mismatch - ID Used: ${testResult.scanned_user ? testResult.scanned_user.id_no : 'Unknown'}`,
+          failure_reason: `The ID is unauthorized or unmatch — ID Used: ${tappedId}`,
           log_time: new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})
         };
+      }
+      case 'MISMATCH': {
+        const source = testResult.scanned_user || testResult.user || {};
+        const tappedId = testResult.scanned_id || source.id_no || testResult.rfid_uid || 'Unknown';
+        return {
+          full_name: source.full_name || 'UNAUTHORIZED',
+          id_no: tappedId,
+          department: source.department || 'ID / FACE MISMATCH',
+          image_path: source.image_path || '/static/images/urioslogo.jpg',
+          status: 'FAILED',
+          failure_reason: `The ID is unauthorized or unmatch — ID Used: ${tappedId}`,
+          log_time: new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})
+        };
+      }
       case 'FAIL_FACE_NOT_RECOGNIZED':
         // New status from face-first verification
         return {
@@ -2037,11 +2205,12 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
       const updated = [...prev, { ...result, _queueId: id }];
       return updated.slice(-3); // Keep only last 3
     });
-    // Auto-remove this entry after 5 seconds
+    // Auto-remove this entry after the scan-display window (shared constant
+    // so every code path keeps results visible for the same duration).
     resultQueueTimersRef.current[id] = setTimeout(() => {
       setResultQueue(prev => prev.filter(r => r._queueId !== id));
       delete resultQueueTimersRef.current[id];
-    }, 5000);
+    }, SCAN_RESULT_DISPLAY_MS);
 
     // Tell the Recent Logs panel to refetch so the new entry appears
     // near-instantly (without waiting for the 5s poll).
@@ -2244,7 +2413,25 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
   };
 
   return (
-    <div className="main-content">
+    <div
+      className={`main-content ${liveCameraOpen ? 'main-content-split' : ''}`}
+    >
+      {/*
+        Left half of the split view — only rendered when the user toggles
+        the live camera on. When closed, the dashboard spans the full width
+        just like before (no layout change).
+      */}
+      {liveCameraOpen && (
+        <div className="dashboard-camera-pane">
+          <LiveCameraPanel
+            open={liveCameraOpen}
+            onClose={() => setLiveCameraOpen(false)}
+          />
+        </div>
+      )}
+
+      {/* Right half — the regular dashboard content */}
+      <div className="dashboard-content-pane">
        <div className="analytics-header">
         <div className="analytics-header-top">
           <h1>ANALYTICS</h1>
@@ -2256,7 +2443,16 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
               onStartScanning={handleStartRFIDScanning}
               onStopScanning={handleStopRFIDScanning}
             />
-            
+
+            <button
+              className={`icon-btn ${liveCameraOpen ? 'icon-btn-active' : ''}`}
+              onClick={toggleLiveCamera}
+              title={liveCameraOpen ? 'Hide live camera panel' : 'Show live camera panel'}
+              aria-pressed={liveCameraOpen}
+            >
+              <i className={`fas ${liveCameraOpen ? 'fa-video-slash' : 'fa-video'}`}></i>
+            </button>
+
             <button className="icon-btn" onClick={handleAuditRetention} title="View 30-Day Audit Retention">
               <i className="fas fa-clock"></i>
             </button>
@@ -2357,11 +2553,69 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
 
       <div className="result-section">
         <div className="result-area">
-          {faceScanned && !testResult && (
-            <div className="face-scan-indicator">
-              Face scanned: {scannedUserName} - Waiting for ID...
-            </div>
-          )}
+          {/*
+            Compact status pill — shown ONLY while a recognition card is
+            on screen (the big centered `.waiting-for-scan` panel is
+            hidden in that case, so there's never a duplicate indicator).
+
+            Because scanning is now continuous (non-blocking), the pill
+            reflects the LIVE state of the next scan cycle while the
+            previous user's card still lingers:
+
+              • idle            → "Ready — scan next user"  (spinning icon)
+              • face detected   → "Face scanned — ready for ID tap"
+                                  (with the next user's name if available)
+
+            This way, users walking up behind someone whose card is still
+            on screen still get clear, immediate feedback from the pill.
+          */}
+          {resultQueue.length > 0 && (() => {
+            // `faceScanned && !testResult` means: a new face has been
+            // recognized for the next user and we're waiting for their
+            // ID tap. `testResult` is cleared within SCAN_RESTART_DELAY_MS
+            // after the previous cycle, so this branch is reachable even
+            // while an older card is still visible.
+            const pillState =
+              faceScanned && !testResult ? 'scanned' : 'ready';
+
+            return (
+              <div
+                className={`scan-status-pill is-${pillState}`}
+                role="status"
+                aria-live="polite"
+                data-state={pillState}
+              >
+                <span className="scan-status-pill-icon" aria-hidden="true">
+                  {pillState === 'scanned' ? (
+                    <i className="fas fa-check" />
+                  ) : (
+                    <i className="fas fa-sync-alt scan-status-pill-spin" />
+                  )}
+                </span>
+                <span className="scan-status-pill-text">
+                  {pillState === 'scanned' ? (
+                    <>
+                      <strong>Face scanned — ready for ID tap</strong>
+                      <span className="scan-status-pill-sub">
+                        {' '}
+                        {scannedUserName
+                          ? `— ${scannedUserName}, please tap your ID`
+                          : '— please tap your ID card'}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <strong>Ready — scan next user</strong>
+                      <span className="scan-status-pill-sub">
+                        {' '}— show your face to the camera
+                      </span>
+                    </>
+                  )}
+                </span>
+              </div>
+            );
+          })()}
+
           {resultQueue.length > 0 ? (
             <div className="result-queue">
               {resultQueue.map((item) => (
@@ -2371,9 +2625,47 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
               ))}
             </div>
           ) : (
-            <div className="waiting-for-scan">
-              <p>Waiting for the scan result...</p>
-            </div>
+            // ── Single centered scan-status panel ────────────────────────
+            // One source of truth. `scanPanelState` is derived from the
+            // shared face/testResult state so every code path updates this
+            // same panel — no more floating side notifications.
+            //   'ready'   → face successfully scanned, waiting for ID tap
+            //   'waiting' → idle, nothing detected yet
+            (() => {
+              const scanPanelState =
+                faceScanned && !testResult ? 'ready' : 'waiting';
+
+              return (
+                <div
+                  className={`waiting-for-scan is-${scanPanelState}`}
+                  role="status"
+                  aria-live="polite"
+                  data-state={scanPanelState}
+                >
+                  <div className="waiting-icon" aria-hidden="true">
+                    {scanPanelState === 'ready' && (
+                      <i className="fas fa-check" />
+                    )}
+                  </div>
+
+                  <p className="waiting-title">
+                    {scanPanelState === 'ready'
+                      ? 'Face scanned. Ready for ID tap.'
+                      : 'Waiting for the scan result...'}
+                  </p>
+
+                  <p className="waiting-subtitle">
+                    {scanPanelState === 'ready'
+                      ? scannedUserName
+                        ? `${scannedUserName} — please tap your ID card`
+                        : 'Please tap your ID card to continue'
+                      : 'Show your face to the camera'}
+                  </p>
+
+                  <div className="waiting-bar" aria-hidden="true" />
+                </div>
+              );
+            })()
           )}
         </div>
       </div>
@@ -2457,6 +2749,7 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

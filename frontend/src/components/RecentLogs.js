@@ -156,6 +156,16 @@ function RecentLogs({ refreshTrigger, filter = 'logs' }) {
   const [, forceTick] = useState(0);
   const mountedRef = useRef(true);
 
+  // Ref to the horizontal scroll container so we can auto-scroll the newest
+  // entry back into view whenever the feed updates. This way the user never
+  // has to manually drag to see the most recent TIME IN / TIME OUT / failed
+  // event — the strip always snaps back to the start.
+  const stripRef = useRef(null);
+
+  // Track the id of the most recent log we've seen so we only auto-scroll
+  // when the feed actually changes (not on every re-render).
+  const lastTopIdRef = useRef(null);
+
   const fetchLogs = useCallback(async () => {
     try {
       const controller = new AbortController();
@@ -200,6 +210,43 @@ function RecentLogs({ refreshTrigger, filter = 'logs' }) {
   }, []);
 
   const filteredLogs = useMemo(() => applyFilter(logs, filter), [logs, filter]);
+
+  // Auto-scroll the strip to the left edge whenever the newest item changes
+  // OR when the active filter changes. Backend returns logs newest-first, so
+  // `scrollLeft = 0` puts the newest card in view. We skip if the user is
+  // actively hovering a card (avoids yanking the preview out from under the
+  // cursor mid-inspection).
+  useEffect(() => {
+    const topId = filteredLogs[0]?.id ?? null;
+    if (topId === lastTopIdRef.current) return;
+    lastTopIdRef.current = topId;
+
+    const el = stripRef.current;
+    if (!el) return;
+    if (hovered) return;
+
+    // rAF ensures the DOM has painted the new item before we scroll.
+    const raf = requestAnimationFrame(() => {
+      try {
+        el.scrollTo({ left: 0, behavior: 'smooth' });
+      } catch {
+        el.scrollLeft = 0;
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [filteredLogs, hovered]);
+
+  // When the filter key changes, also snap to the start immediately (even if
+  // hovered) so the newly-filtered list is visible right away.
+  useEffect(() => {
+    const el = stripRef.current;
+    if (!el) return;
+    try {
+      el.scrollTo({ left: 0, behavior: 'auto' });
+    } catch {
+      el.scrollLeft = 0;
+    }
+  }, [filter]);
 
   const handleMouseEnter = (e, log) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -349,7 +396,7 @@ function RecentLogs({ refreshTrigger, filter = 'logs' }) {
             </span>
           </div>
         ) : (
-          <ul className="rl-strip">
+          <ul className="rl-strip" ref={stripRef}>
             {filteredLogs.map((log) => {
               const imgUrl = buildImageUrl(log.image_path);
               const hasImage = !!imgUrl;

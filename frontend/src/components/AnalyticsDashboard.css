@@ -13,6 +13,48 @@
   width: 100%;
 }
 
+/* ── Split layout: live-camera pane (left) + dashboard pane (right) ─────
+   Active only when the user toggles the inline live camera on. Collapses
+   to a single column on smaller screens so nothing overflows. */
+.main-content.main-content-split {
+  flex-direction: row;
+  align-items: stretch;
+  gap: clamp(12px, 1.6vw, 20px);
+}
+
+.dashboard-camera-pane {
+  flex: 0 0 clamp(320px, 34vw, 460px);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  position: sticky;
+  top: 0;
+  align-self: flex-start;
+  max-height: calc(100dvh - 65px - clamp(24px, 4vw, 48px));
+}
+
+.dashboard-content-pane {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* On narrower viewports the camera stacks above the dashboard so nothing
+   is squeezed. */
+@media (max-width: 1100px) {
+  .main-content.main-content-split {
+    flex-direction: column;
+  }
+
+  .dashboard-camera-pane {
+    flex: 0 0 auto;
+    position: static;
+    max-height: 60vh;
+    width: 100%;
+  }
+}
+
 .analytics-header {
   margin-bottom: 20px;
   flex-shrink: 0;
@@ -196,6 +238,172 @@
   animation: fadeSlideIn 0.4s ease-out;
 }
 
+/* ── Unified Scan-Status Panel ─────────────────────────────────────────
+   Single centered source of truth for "between scans" UI. Two states
+   driven by the `.is-waiting` / `.is-ready` modifier class:
+
+     .is-waiting  → idle/default. Neutral blue spinner + gray copy.
+     .is-ready    → face scanned, awaiting ID tap. Green glow, checkmark,
+                    pulsing emphasis so it's immediately obvious.
+
+   Both states share the same layout so transitioning between them is
+   smooth — only the colors, the icon, and the copy change.
+----------------------------------------------------------------------- */
+.waiting-for-scan {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(12px, 1.6vw, 20px);
+  width: 100%;
+  min-height: clamp(220px, 32vh, 360px);
+  text-align: center;
+  padding: clamp(24px, 4vw, 48px) clamp(20px, 3vw, 40px);
+  border-radius: 14px;
+  position: relative;
+
+  /* Base (waiting) color palette — overridden by .is-ready */
+  --ws-accent: #3b82f6;
+  --ws-accent-soft: rgba(59, 130, 246, 0.18);
+  --ws-accent-glow: rgba(59, 130, 246, 0.22);
+  --ws-title: #0f172a;
+  --ws-subtitle: #64748b;
+
+  transition:
+    background-color 0.35s ease,
+    box-shadow 0.35s ease,
+    color 0.35s ease;
+}
+
+/* Face scanned / ready state — GREEN accents + soft glow */
+.waiting-for-scan.is-ready {
+  --ws-accent: #16a34a;
+  --ws-accent-soft: rgba(22, 163, 74, 0.16);
+  --ws-accent-glow: rgba(22, 163, 74, 0.28);
+  --ws-title: #14532d;
+  --ws-subtitle: #166534;
+  background: radial-gradient(
+    circle at center,
+    rgba(22, 163, 74, 0.08) 0%,
+    rgba(22, 163, 74, 0) 70%
+  );
+  box-shadow: 0 0 0 1px rgba(22, 163, 74, 0.18) inset,
+    0 0 48px rgba(22, 163, 74, 0.12);
+  animation: readyGlowPulse 2.4s ease-in-out infinite;
+}
+
+/* ── Icon (spinner in waiting state, check in ready state) ──────────── */
+.waiting-for-scan .waiting-icon {
+  width: clamp(72px, 9vw, 108px);
+  height: clamp(72px, 9vw, 108px);
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-size: clamp(30px, 4vw, 46px);
+  transition: all 0.35s ease;
+  position: relative;
+}
+
+/* Waiting: blue ring spinner */
+.waiting-for-scan.is-waiting .waiting-icon {
+  border: 4px solid var(--ws-accent-soft);
+  border-top-color: var(--ws-accent);
+  background: #ffffff;
+  box-shadow:
+    0 10px 28px var(--ws-accent-glow),
+    inset 0 0 0 6px #ffffff;
+  animation: waitingSpin 1.4s linear infinite;
+}
+
+/* Ready: green filled disc with white checkmark */
+.waiting-for-scan.is-ready .waiting-icon {
+  background: linear-gradient(135deg, #22c55e, #16a34a);
+  border: 4px solid rgba(255, 255, 255, 0.9);
+  box-shadow:
+    0 12px 32px rgba(22, 163, 74, 0.35),
+    0 0 0 8px rgba(34, 197, 94, 0.18);
+  animation: readyIconPop 0.45s ease-out, readyIconPulse 1.8s ease-in-out 0.45s infinite;
+}
+
+.waiting-for-scan.is-ready .waiting-icon i {
+  font-weight: 900;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.2));
+}
+
+/* ── Title + subtitle ──────────────────────────────────────────────── */
+.waiting-for-scan .waiting-title {
+  margin: 0;
+  font-size: clamp(20px, 2.4vw, 32px);
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  color: var(--ws-title);
+  text-transform: uppercase;
+  transition: color 0.35s ease;
+}
+
+.waiting-for-scan.is-waiting .waiting-title {
+  animation: waitingPulse 2.2s ease-in-out infinite;
+}
+
+.waiting-for-scan .waiting-subtitle {
+  margin: 0;
+  font-size: clamp(13px, 1.3vw, 16px);
+  font-weight: 500;
+  color: var(--ws-subtitle);
+  letter-spacing: 0.2px;
+  max-width: 520px;
+  transition: color 0.35s ease;
+}
+
+/* ── Accent bar below the copy ─────────────────────────────────────── */
+.waiting-for-scan .waiting-bar {
+  width: clamp(140px, 22vw, 260px);
+  height: 4px;
+  border-radius: 2px;
+  margin-top: 4px;
+  background: linear-gradient(
+    90deg,
+    var(--ws-accent-soft),
+    var(--ws-accent),
+    var(--ws-accent-soft)
+  );
+  background-size: 200% 100%;
+  animation: waitingBar 1.8s linear infinite;
+  transition: background 0.35s ease;
+}
+
+@keyframes waitingSpin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes waitingPulse {
+  0%, 100% { opacity: 0.95; transform: translateY(0); }
+  50%      { opacity: 0.7;  transform: translateY(-2px); }
+}
+
+@keyframes waitingBar {
+  from { background-position: 200% 0; }
+  to   { background-position: -200% 0; }
+}
+
+@keyframes readyIconPop {
+  0%   { transform: scale(0.4); opacity: 0; }
+  60%  { transform: scale(1.12); opacity: 1; }
+  100% { transform: scale(1);    opacity: 1; }
+}
+
+@keyframes readyIconPulse {
+  0%, 100% { box-shadow: 0 12px 32px rgba(22,163,74,0.35), 0 0 0 8px rgba(34,197,94,0.18); }
+  50%      { box-shadow: 0 12px 32px rgba(22,163,74,0.45), 0 0 0 14px rgba(34,197,94,0.05); }
+}
+
+@keyframes readyGlowPulse {
+  0%, 100% { background: radial-gradient(circle at center, rgba(22,163,74,0.08) 0%, rgba(22,163,74,0) 70%); }
+  50%      { background: radial-gradient(circle at center, rgba(22,163,74,0.16) 0%, rgba(22,163,74,0) 72%); }
+}
+
 @keyframes fadeSlideIn {
   from {
     opacity: 0;
@@ -207,18 +415,136 @@
   }
 }
 
-.face-scan-indicator {
-  position: absolute;
-  top: 15px;
-  right: 20px;
-  background-color: #22c55e;
-  color: white;
-  padding: 8px 16px;
-  border-radius: 6px;
-  font-size: 14px;
+/* NOTE: the old floating `.face-scan-indicator` badge has been removed.
+   Its messaging is now part of the centered `.waiting-for-scan` panel
+   (state="ready") so all scan status communicates through a single UI. */
+
+/* ── Always-on compact status pill ─────────────────────────────────────
+   Sits above the face-result card (or above the big waiting panel when
+   idle-with-face-scanned) so the user never loses sight of the current
+   scan state — even while a recognition card is on screen.
+
+     .is-ready    → green, "Ready for ID tap — <name>"
+     .is-scanned  → blue,  "Scan recorded" (after a face card is queued
+                           but we haven't moved back to ready state yet)
+------------------------------------------------------------------------ */
+.scan-status-pill {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 18px;
+  border-radius: 999px;
+  font-size: clamp(13px, 1.25vw, 15px);
   font-weight: 500;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-  z-index: 10;
+  letter-spacing: 0.2px;
+  background: #ffffff;
+  border: 1px solid transparent;
+  max-width: min(560px, 92%);
+  transition:
+    background-color 0.25s ease,
+    color 0.25s ease,
+    box-shadow 0.25s ease,
+    border-color 0.25s ease;
+  animation: pillFadeIn 0.3s ease-out;
+}
+
+.scan-status-pill strong {
+  font-weight: 700;
+}
+
+.scan-status-pill-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  line-height: 1;
+}
+
+/* Slow rotating refresh-icon — used on the "Ready — scan next user" pill
+   to visually reinforce that the system is actively cycling back to the
+   scanning state as soon as a result card lands. */
+.scan-status-pill-spin {
+  animation: scanStatusPillSpin 1.8s linear infinite;
+}
+
+@keyframes scanStatusPillSpin {
+  from { transform: rotate(0deg); }
+  to   { transform: rotate(360deg); }
+}
+
+.scan-status-pill-text {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px;
+  min-width: 0;
+}
+
+.scan-status-pill-sub {
+  color: inherit;
+  opacity: 0.85;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 320px;
+}
+
+/* Ready — green */
+.scan-status-pill.is-ready {
+  background: linear-gradient(135deg, #ecfdf5, #d1fae5);
+  color: #065f46;
+  border-color: rgba(16, 185, 129, 0.35);
+  box-shadow:
+    0 4px 12px rgba(16, 185, 129, 0.18),
+    0 0 0 6px rgba(16, 185, 129, 0.08);
+  animation: pillFadeIn 0.3s ease-out, pillReadyPulse 2.2s ease-in-out 0.3s infinite;
+}
+
+.scan-status-pill.is-ready .scan-status-pill-icon {
+  color: #10b981;
+  filter: drop-shadow(0 1px 1px rgba(16, 185, 129, 0.25));
+}
+
+/* Scanned — neutral blue (card on screen, next cycle starts shortly) */
+.scan-status-pill.is-scanned {
+  background: linear-gradient(135deg, #eff6ff, #dbeafe);
+  color: #1d4ed8;
+  border-color: rgba(59, 130, 246, 0.3);
+  box-shadow: 0 4px 12px rgba(59, 130, 246, 0.15);
+}
+
+.scan-status-pill.is-scanned .scan-status-pill-icon {
+  color: #2563eb;
+}
+
+@keyframes pillFadeIn {
+  from { opacity: 0; transform: translateY(-6px) scale(0.96); }
+  to   { opacity: 1; transform: translateY(0)    scale(1); }
+}
+
+@keyframes pillReadyPulse {
+  0%, 100% {
+    box-shadow:
+      0 4px 12px rgba(16, 185, 129, 0.18),
+      0 0 0 6px rgba(16, 185, 129, 0.08);
+  }
+  50% {
+    box-shadow:
+      0 6px 18px rgba(16, 185, 129, 0.28),
+      0 0 0 12px rgba(16, 185, 129, 0.04);
+  }
+}
+
+@media (max-width: 600px) {
+  .scan-status-pill {
+    font-size: 13px;
+    padding: 7px 14px;
+  }
+  .scan-status-pill-sub {
+    max-width: 180px;
+  }
 }
 
 /* --- NEW STYLE RULE ADDED FOR THE EXPORT BUTTON --- */
@@ -239,6 +565,17 @@
 
 .icon-btn.refreshing {
   animation: spin 1s linear infinite;
+}
+
+/* Active state for toggle-style icon buttons (e.g. the Live Camera toggle) */
+.icon-btn.icon-btn-active {
+  background-color: #2563eb;
+  color: #ffffff;
+  box-shadow: 0 4px 10px rgba(37, 99, 235, 0.28);
+}
+
+.icon-btn.icon-btn-active:hover {
+  background-color: #1d4ed8;
 }
 
 @keyframes spin {
@@ -470,11 +807,6 @@
     justify-content: center;
   }
 
-  .face-scan-indicator {
-    position: static;
-    align-self: flex-end;
-    margin-bottom: 8px;
-  }
 }
 
 @media (max-width: 480px) {

@@ -55,11 +55,16 @@
 }
 
 .student-box .name {
-  font-weight: 700;
-  font-size: 18px;
-  color: #1f2937;
-  margin-bottom: 6px;
+  font-weight: 800;
+  /* Scales a bit with the viewport so the name stays readable on
+     laptops + kiosks but doesn't overflow on narrow screens. */
+  font-size: clamp(20px, 1.7vw, 24px);
+  color: #111827;
+  margin-bottom: 8px;
   line-height: 1.2;
+  letter-spacing: -0.2px;
+  /* Prevent very long names from breaking the card layout. */
+  word-break: break-word;
 }
 
 .student-box .department {

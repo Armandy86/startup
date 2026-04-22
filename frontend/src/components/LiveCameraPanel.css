@@ -1,0 +1,173 @@
+/* LiveCameraPanel.css — inline toggleable webcam preview on dashboard split. */
+
+.live-camera-panel {
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(180deg, #0f172a 0%, #1e293b 100%);
+  border-radius: 16px;
+  overflow: hidden;
+  box-shadow:
+    0 10px 28px rgba(15, 23, 42, 0.18),
+    0 2px 6px rgba(15, 23, 42, 0.08);
+  color: #e2e8f0;
+  min-width: 0;
+  height: 100%;
+  min-height: 320px;
+  box-sizing: border-box;
+}
+
+/* ── Header ─────────────────────────────────────────────────────────── */
+.lcp-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  background: rgba(255, 255, 255, 0.04);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.lcp-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 14px;
+  letter-spacing: 0.3px;
+}
+
+.lcp-live-dot {
+  width: 9px;
+  height: 9px;
+  background: #ef4444;
+  border-radius: 50%;
+  box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.25);
+  animation: lcpPulse 1.4s ease-in-out infinite;
+}
+
+@keyframes lcpPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50%      { opacity: 0.5; transform: scale(0.9); }
+}
+
+.lcp-close {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: #e2e8f0;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+  font-size: 13px;
+}
+
+.lcp-close:hover {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(239, 68, 68, 0.4);
+  color: #fecaca;
+  transform: translateY(-1px);
+}
+
+/* ── Video Area ─────────────────────────────────────────────────────── */
+.lcp-video-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000;
+  overflow: hidden;
+  min-height: 260px;
+}
+
+.lcp-video {
+  width: 100%;
+  height: 100%;
+  max-height: 100%;
+  object-fit: cover;
+  display: block;
+  background: #000;
+}
+
+/* Decorative corner brackets */
+.lcp-corner {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  border-color: rgba(59, 130, 246, 0.7);
+  border-style: solid;
+  border-width: 0;
+  pointer-events: none;
+}
+
+.lcp-corner.tl { top: 12px;    left: 12px;   border-top-width: 3px;    border-left-width: 3px;    border-top-left-radius: 6px; }
+.lcp-corner.tr { top: 12px;    right: 12px;  border-top-width: 3px;    border-right-width: 3px;   border-top-right-radius: 6px; }
+.lcp-corner.bl { bottom: 12px; left: 12px;   border-bottom-width: 3px; border-left-width: 3px;    border-bottom-left-radius: 6px; }
+.lcp-corner.br { bottom: 12px; right: 12px;  border-bottom-width: 3px; border-right-width: 3px;   border-bottom-right-radius: 6px; }
+
+.lcp-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: rgba(15, 23, 42, 0.65);
+  backdrop-filter: blur(4px);
+  font-size: 14px;
+  color: #cbd5e1;
+  text-align: center;
+  padding: 16px;
+}
+
+.lcp-overlay-error {
+  color: #fecaca;
+}
+
+.lcp-error-icon {
+  font-size: 28px;
+  color: #fca5a5;
+}
+
+.lcp-spinner {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, 0.15);
+  border-top-color: #60a5fa;
+  animation: lcpSpin 0.9s linear infinite;
+}
+
+@keyframes lcpSpin {
+  to { transform: rotate(360deg); }
+}
+
+/* ── Footer ─────────────────────────────────────────────────────────── */
+.lcp-footer {
+  padding: 10px 16px;
+  font-size: 11.5px;
+  color: rgba(226, 232, 240, 0.7);
+  background: rgba(255, 255, 255, 0.03);
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.lcp-footer-hint i {
+  margin-right: 6px;
+  color: #60a5fa;
+}
+
+/* ── Responsive: on small screens the split collapses and the panel takes
+      full width above the dashboard instead of sitting beside it. ─────── */
+@media (max-width: 900px) {
+  .live-camera-panel {
+    min-height: 260px;
+    max-height: 55vh;
+  }
+
+  .lcp-video-wrap {
+    min-height: 200px;
+  }
+}

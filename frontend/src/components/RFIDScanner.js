@@ -154,17 +154,29 @@ function RFIDScanner({ onRFIDDetected, onError, onStartScanning, onStopScanning 
                     user: userData.user
                   });
                 }
-                
-                // FIX: Reset lastCardUID after 1.5 seconds to allow same card to be scanned again
-                cardResetTimeoutRef.current = setTimeout(() => {
-                  console.log('🔄 Resetting lastCardUID to allow re-scanning same card');
-                  setLastCardUID(null);
-                  cardResetTimeoutRef.current = null;
-                }, 1500);
-                
               } else {
-                setScanStatus(`Unknown card: ${cardUID}`);
+                // Unknown / unauthorized card (UID not registered). Still notify
+                // the parent so it can render a clear "Unauthorized ID" card
+                // that DISPLAYS the actual tapped UID — instead of silently
+                // falling back to whatever face was just recognized.
+                setScanStatus(`Unauthorized card: ${cardUID}`);
+                if (onRFIDDetected) {
+                  console.log('⚠️ Unknown RFID detected — bubbling up as unauthorized:', cardUID);
+                  onRFIDDetected({
+                    rfid_uid: cardUID,
+                    user: null,
+                    unauthorized: true,
+                  });
+                }
               }
+
+              // Reset lastCardUID after 1.5s so the same card can be scanned
+              // again regardless of whether it was recognized or unauthorized.
+              cardResetTimeoutRef.current = setTimeout(() => {
+                console.log('🔄 Resetting lastCardUID to allow re-scanning same card');
+                setLastCardUID(null);
+                cardResetTimeoutRef.current = null;
+              }, 1500);
             }
           } catch (error) {
             console.error('Error fetching user data:', error);

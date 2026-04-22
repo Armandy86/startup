@@ -6,6 +6,7 @@ import RecognitionResult from './RecognitionResult';
 import RFIDScanner from './RFIDScanner';
 import AuditRetentionModal from './AuditRetentionModal';
 import ExportModal from './ExportModal';
+import RecentLogs from './RecentLogs';
 import './AnalyticsDashboard.css';
 
 function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visitorMode }) {
@@ -17,6 +18,8 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
   const [isLoading, setIsLoading] = useState(false);
   const [localStats, setLocalStats] = useState(stats || {
     total_entries: 0,
+    total_exit: 0,
+    total_logs: 0,
     students_entered: 0,
     staff_entered: 0,
     failed_scans: 0
@@ -39,6 +42,25 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
   // Queue of last 3 recognition results
   const [resultQueue, setResultQueue] = useState([]);
   const resultQueueTimersRef = useRef({});
+
+  // Bumped whenever a new scan happens so <RecentLogs /> refreshes immediately.
+  const [logsRefreshKey, setLogsRefreshKey] = useState(0);
+
+  // Which summary card is active as a filter for the Recent Logs list.
+  // Allowed values map directly to the stat cards:
+  //   'logs'     → Total Logs      (all successful attendance — TIME IN + TIME OUT)
+  //   'entries'  → Total Entries   (TIME IN records only)
+  //   'exit'     → Total Exit      (TIME OUT records only)
+  //   'students' → Total Students Entered  (student TIME IN records only)
+  //   'staff'    → Total Staffs Entered    (staff TIME IN records only)
+  //   'failed'   → Failed Scans    (failed scan attempts only)
+  const [selectedFilter, setSelectedFilter] = useState('logs');
+
+  // Toggle: clicking the active card deselects it (falls back to 'logs',
+  // which shows all successful attendance).
+  const handleFilterSelect = (key) => {
+    setSelectedFilter(prev => (prev === key ? 'logs' : key));
+  };
 
   // ── VISITOR MODE STATE ──────────────────────────────────────────────────
   const [visitorCapturing, setVisitorCapturing] = useState(false);
@@ -2020,6 +2042,10 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
       setResultQueue(prev => prev.filter(r => r._queueId !== id));
       delete resultQueueTimersRef.current[id];
     }, 5000);
+
+    // Tell the Recent Logs panel to refetch so the new entry appears
+    // near-instantly (without waiting for the 5s poll).
+    setLogsRefreshKey(k => k + 1);
   };
 
   // ── VISITOR MODE EFFECT ─────────────────────────────────────────────────
@@ -2255,35 +2281,77 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
       )}
 
 
+      {/*
+        Stat cards:
+          TOTAL ENTRIES           → count of successful TIME IN records today
+          TOTAL EXIT              → count of successful TIME OUT records today
+          TOTAL STUDENTS ENTERED  → TIME IN records today for role=student
+          TOTAL STAFFS ENTERED    → TIME IN records today for role=staff
+          FAILED SCANS            → failed scan attempts today
+          TOTAL LOGS              → all successful attendance today (IN + OUT)
+
+        Clicking a card filters the Recent Logs list below. Clicking the
+        active card again falls back to "Total Logs".
+      */}
       <div className="stat-cards">
-        <StatCard 
-          icon="fa-clipboard-list" 
-          title="TOTAL ENTRIES" 
-          value={localStats?.total_entries ?? 0} 
-          type="total" 
+        <StatCard
+          icon="fa-sign-in-alt"
+          title="TOTAL ENTRIES"
+          value={localStats?.total_entries ?? 0}
+          type="total"
+          filterKey="entries"
+          active={selectedFilter === 'entries'}
+          onClick={handleFilterSelect}
         />
 
-        {/* CORRECTED: Now uses localStats.students_entered */}
-        <StatCard 
-          icon="fa-user-graduate" 
-          title="TOTAL STUDENTS ENTERED" 
-          value={localStats?.students_entered ?? 0} 
-          type="students" 
+        <StatCard
+          icon="fa-sign-out-alt"
+          title="TOTAL EXIT"
+          value={localStats?.total_exit ?? 0}
+          type="exit"
+          filterKey="exit"
+          active={selectedFilter === 'exit'}
+          onClick={handleFilterSelect}
         />
 
-        {/* CORRECTED: Now uses localStats.staff_entered */}
-        <StatCard 
-          icon="fa-users" 
-          title="TOTAL STAFFS ENTERED" 
-          value={localStats?.staff_entered ?? 0} 
-          type="staff" 
+        <StatCard
+          icon="fa-user-graduate"
+          title="TOTAL STUDENTS ENTERED"
+          value={localStats?.students_entered ?? 0}
+          type="students"
+          filterKey="students"
+          active={selectedFilter === 'students'}
+          onClick={handleFilterSelect}
         />
 
-        <StatCard 
-          icon="fa-times-circle" 
-          title="FAILED SCANS" 
-          value={localStats?.failed_scans ?? 0} 
-          type="failed" 
+        <StatCard
+          icon="fa-users"
+          title="TOTAL STAFFS ENTERED"
+          value={localStats?.staff_entered ?? 0}
+          type="staff"
+          filterKey="staff"
+          active={selectedFilter === 'staff'}
+          onClick={handleFilterSelect}
+        />
+
+        <StatCard
+          icon="fa-times-circle"
+          title="FAILED SCANS"
+          value={localStats?.failed_scans ?? 0}
+          type="failed"
+          filterKey="failed"
+          active={selectedFilter === 'failed'}
+          onClick={handleFilterSelect}
+        />
+
+        <StatCard
+          icon="fa-clipboard-list"
+          title="TOTAL LOGS"
+          value={localStats?.total_logs ?? 0}
+          type="logs"
+          filterKey="logs"
+          active={selectedFilter === 'logs'}
+          onClick={handleFilterSelect}
         />
       </div>
 
@@ -2309,7 +2377,10 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
           )}
         </div>
       </div>
-      
+
+      {/* Recent / Live Logs — latest activity with hover face preview */}
+      <RecentLogs refreshTrigger={logsRefreshKey} filter={selectedFilter} />
+
       {/* Audit Retention Modal */}
       <AuditRetentionModal 
         isOpen={showAuditRetentionModal}

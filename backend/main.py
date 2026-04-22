@@ -97,6 +97,96 @@ def is_attendance_logged():
     return current_face_recognition.get("attendance_logged", False)
 
 
+# ── ATTENDANCE SEQUENCING (TIME IN ↔ TIME OUT) ──────────────────────────────
+#
+# Business rule (per user, per calendar day):
+#   1st successful tap → TIME IN
+#   2nd successful tap → TIME OUT
+#   3rd successful tap → TIME IN
+#   4th successful tap → TIME OUT
+#   ... and so on.
+#
+# ONLY successful scans advance the sequence. Failed scans (no face, spoof,
+# mismatch, low confidence, system error) live in the separate `FailedScan`
+# table and MUST NOT affect the next expected action.
+#
+# Storage model (updated):
+#   Each successful tap produces ONE AttendanceLog row.
+#     log_type = 'time_in'  → entry event
+#     log_type = 'time_out' → exit event
+#   `time_in` holds the wall-clock timestamp for every row (its column name is
+#   kept for backward compatibility). The legacy `time_out` column is no
+#   longer written for new rows.
+#
+#   So "entry logs" and "exit logs" are both first-class history records and
+#   render on the dashboard as separate items.
+#
+# Decision rule:
+#   successful_taps_today % 2 == 0  →  next successful tap is TIME IN
+#   successful_taps_today % 2 == 1  →  next successful tap is TIME OUT
+# ─────────────────────────────────────────────────────────────────────────────
+def count_successful_taps_today(db: Session, user_id: int, today=None) -> int:
+    """
+    Return how many successful attendance tap events the user has already
+    recorded today. Each AttendanceLog row = one tap event (either TIME IN
+    or TIME OUT). Failed scans live in a different table and are NOT counted.
+    """
+    if today is None:
+        today = date.today()
+    return (
+        db.query(models.AttendanceLog)
+        .filter(
+            models.AttendanceLog.user_id == user_id,
+            models.AttendanceLog.log_date == today,
+        )
+        .count()
+    )
+
+
+def record_successful_attendance(db: Session, user_id: int, current_time=None):
+    """
+    Record a SUCCESSFUL attendance tap as a new AttendanceLog row and return
+    (status_message, log_time_str).
+
+    Alternates TIME IN / TIME OUT based on the count of successful taps
+    already recorded today for this user. Failed/error taps never call this
+    helper, so they can't advance the sequence.
+
+    Each call creates ONE row so entries and exits remain as separate records
+    (1st tap → TIME IN row, 2nd tap → TIME OUT row, 3rd tap → TIME IN row, …).
+
+    Returns:
+        (status_message, log_time_str)
+          status_message: "TIME IN" or "TIME OUT"
+          log_time_str:   formatted wall-clock time of this event
+    """
+    if current_time is None:
+        current_time = datetime.now()
+    today = date.today()
+
+    prior_taps = count_successful_taps_today(db, user_id, today)
+
+    # Even count (0, 2, 4, ...) → this successful tap is TIME IN.
+    # Odd  count (1, 3, 5, ...) → this successful tap is TIME OUT.
+    is_time_out = (prior_taps % 2 == 1)
+
+    new_log = models.AttendanceLog(
+        user_id=user_id,
+        time_in=current_time,   # event timestamp (column name kept for compat)
+        log_date=today,
+        log_type=(
+            models.LogTypeEnum.time_out if is_time_out
+            else models.LogTypeEnum.time_in
+        ),
+    )
+    db.add(new_log)
+    db.commit()
+    db.refresh(new_log)
+
+    status_message = "TIME OUT" if is_time_out else "TIME IN"
+    return status_message, new_log.time_in.strftime("%I:%M:%S %p")
+
+
 # ── PHONE / SCREEN DETECTION ─────────────────────────────────────────────────
 def detect_phone_in_frame(frame) -> tuple:
     """
@@ -268,6 +358,70 @@ def log_failed_scan(db: Session, scanned_id: str, failure_type: str, failure_rea
 
 # --- Database and App Initialization ---
 models.Base.metadata.create_all(bind=engine)
+
+
+# ── LIGHTWEIGHT SCHEMA MIGRATION ─────────────────────────────────────────────
+# Adds the `log_type` column to `attendance_logs` on existing databases that
+# were created before the per-tap refactor (entries + exits are now stored
+# as separate rows rather than a single row with both `time_in` + `time_out`).
+# Safe to run on every startup — becomes a no-op once the column exists.
+# Legacy rows are backfilled so history still renders correctly:
+#   - row with time_out filled  → treated as a TIME OUT record
+#   - row with only time_in     → treated as a TIME IN record
+def _run_attendance_log_migration():
+    try:
+        with engine.begin() as conn:
+            # 1) Add column if it doesn't exist (MySQL 8+ supports IF NOT EXISTS).
+            try:
+                conn.exec_driver_sql(
+                    "ALTER TABLE attendance_logs "
+                    "ADD COLUMN log_type ENUM('time_in','time_out') "
+                    "NOT NULL DEFAULT 'time_in'"
+                )
+                print("🛠️  Migration: added `log_type` to attendance_logs")
+            except Exception as add_err:
+                # Column probably already exists — not a failure.
+                if "Duplicate column" in str(add_err) or "exists" in str(add_err).lower():
+                    pass
+                else:
+                    # Unknown error — log but continue startup.
+                    print(f"⚠️  Migration note (add column): {add_err}")
+
+            # 2) Backfill: split any legacy single-row IN/OUT pair into two
+            #    rows so the new parity rule reads consistent history.
+            try:
+                # Count rows that still look like "legacy" (have time_out set)
+                legacy_count = conn.exec_driver_sql(
+                    "SELECT COUNT(*) FROM attendance_logs WHERE time_out IS NOT NULL"
+                ).scalar()
+                if legacy_count and legacy_count > 0:
+                    # Duplicate each legacy row as a TIME OUT event, then clear
+                    # the time_out column so the original row stands as TIME IN.
+                    conn.exec_driver_sql(
+                        "INSERT INTO attendance_logs "
+                        "(user_id, log_date, time_in, time_out, log_type) "
+                        "SELECT user_id, log_date, time_out, NULL, 'time_out' "
+                        "FROM attendance_logs "
+                        "WHERE time_out IS NOT NULL"
+                    )
+                    conn.exec_driver_sql(
+                        "UPDATE attendance_logs "
+                        "SET log_type = 'time_in', time_out = NULL "
+                        "WHERE time_out IS NOT NULL"
+                    )
+                    print(
+                        f"🛠️  Migration: split {legacy_count} legacy IN/OUT "
+                        f"rows into separate TIME IN and TIME OUT records"
+                    )
+            except Exception as backfill_err:
+                print(f"⚠️  Migration note (backfill): {backfill_err}")
+    except Exception as e:
+        print(f"❌ Attendance-log migration skipped: {e}")
+
+
+_run_attendance_log_migration()
+
+
 app = FastAPI()
 
 # --- Global Shutdown Event ---
@@ -421,100 +575,142 @@ async def get_users_with_json_images(db: Session = Depends(get_db)):
 
 @app.get("/get_attendance_stats")
 async def get_attendance_stats(date: str = None, db: Session = Depends(get_db)):
-    """Get attendance statistics for a specific date"""
+    """
+    Per-day dashboard statistics.
+
+    Card → value mapping:
+      total_entries     → successful TIME IN  records today
+      total_exit        → successful TIME OUT records today
+      total_logs        → all successful attendance records today (IN + OUT)
+      students_entered  → TIME IN records today for users whose role = student
+      staff_entered     → TIME IN records today for users whose role = staff
+      failed_scans      → failed scan attempts today
+    """
     try:
         if not date:
             date = datetime.today().date()
         else:
             date = datetime.strptime(date, "%Y-%m-%d").date()
-        
-        # Get all attendance logs for the date
-        logs = db.query(models.AttendanceLog).filter(models.AttendanceLog.log_date == date).all()
-        
-        # Count total entries
-        total_entries = len(logs)
-        
-        # Count students and staff entries
+
+        logs = (
+            db.query(models.AttendanceLog)
+            .filter(models.AttendanceLog.log_date == date)
+            .all()
+        )
+
+        total_entries = 0
+        total_exit = 0
         students_entered = 0
         staff_entered = 0
-        
+
         for log in logs:
-            if log.user:
-                if log.user.role.value == 'student':
-                    students_entered += 1
-                elif log.user.role.value == 'staff':
-                    staff_entered += 1
-        
-        # Get failed scans count for the same date
+            # Only TIME IN rows are "entries". TIME OUT rows are counted separately.
+            is_entry = (
+                log.log_type == models.LogTypeEnum.time_in
+                if log.log_type is not None
+                else True  # legacy safety: untagged rows default to TIME IN
+            )
+            if is_entry:
+                total_entries += 1
+                try:
+                    if log.user and log.user.role:
+                        if log.user.role.value == 'student':
+                            students_entered += 1
+                        elif log.user.role.value == 'staff':
+                            staff_entered += 1
+                except Exception:
+                    pass
+            else:
+                total_exit += 1
+
+        total_logs = total_entries + total_exit
+
         failed_scans = db.query(models.FailedScan).filter(
             models.FailedScan.timestamp >= datetime.combine(date, datetime.min.time()),
             models.FailedScan.timestamp < datetime.combine(date + timedelta(days=1), datetime.min.time())
         ).count()
-        
+
         stats = {
             "total_entries": total_entries,
+            "total_exit": total_exit,
+            "total_logs": total_logs,
             "students_entered": students_entered,
             "staff_entered": staff_entered,
             "failed_scans": failed_scans,
-            "date": date.isoformat()  # Include the date being queried
+            "date": date.isoformat(),
         }
-        
+
         print(f"📊 Stats for {date}: {stats}")
         return stats
-        
+
     except Exception as e:
         print(f"❌ Error fetching attendance stats: {e}")
         return {
             "total_entries": 0,
+            "total_exit": 0,
+            "total_logs": 0,
             "students_entered": 0,
             "staff_entered": 0,
             "failed_scans": 0,
-            "date": date.isoformat() if date else "unknown"
+            "date": date.isoformat() if date else "unknown",
         }
 
 @app.get("/get_all_time_stats")
 async def get_all_time_stats(db: Session = Depends(get_db)):
-    """Get all-time attendance statistics"""
+    """All-time statistics (same card mapping as /get_attendance_stats)."""
     try:
-        # Get all attendance logs
         logs = db.query(models.AttendanceLog).all()
-        
-        # Count total entries
-        total_entries = len(logs)
-        
-        # Count students and staff entries
+
+        total_entries = 0
+        total_exit = 0
         students_entered = 0
         staff_entered = 0
-        
+
         for log in logs:
-            if log.user:
-                if log.user.role.value == 'student':
-                    students_entered += 1
-                elif log.user.role.value == 'staff':
-                    staff_entered += 1
-        
-        # Get total failed scans count
+            is_entry = (
+                log.log_type == models.LogTypeEnum.time_in
+                if log.log_type is not None
+                else True
+            )
+            if is_entry:
+                total_entries += 1
+                try:
+                    if log.user and log.user.role:
+                        if log.user.role.value == 'student':
+                            students_entered += 1
+                        elif log.user.role.value == 'staff':
+                            staff_entered += 1
+                except Exception:
+                    pass
+            else:
+                total_exit += 1
+
+        total_logs = total_entries + total_exit
         failed_scans = db.query(models.FailedScan).count()
-        
+
         stats = {
             "total_entries": total_entries,
+            "total_exit": total_exit,
+            "total_logs": total_logs,
             "students_entered": students_entered,
             "staff_entered": staff_entered,
             "failed_scans": failed_scans,
-            "date": "all-time"
+            "date": "all-time",
         }
-        
+
         print(f"📊 All-time stats: {stats}")
         return stats
-        
+
     except Exception as e:
         print(f"❌ Error fetching all-time stats: {e}")
         return {
             "total_entries": 0,
+            "total_exit": 0,
+            "total_logs": 0,
             "students_entered": 0,
             "staff_entered": 0,
             "failed_scans": 0,
-            "date": "all-time"
+            "date": "all-time",
         }
 
 @app.get("/get_failed_scans")
@@ -549,6 +745,101 @@ async def get_failed_scans(date: str = None, limit: int = 50, db: Session = Depe
         print(f"❌ Error fetching failed scans: {e}")
         return {"failed_scans": [], "count": 0}
 
+@app.get("/get_recent_logs")
+async def get_recent_logs(limit: int = 20, db: Session = Depends(get_db)):
+    """
+    Return a unified feed of the most-recent activity (successful attendance
+    entries + failed scans) for the dashboard's "Recent Logs" panel.
+    Entries are sorted newest-first.
+    """
+    try:
+        limit = max(1, min(int(limit), 100))
+
+        attendance = (
+            db.query(models.AttendanceLog)
+            .order_by(models.AttendanceLog.time_in.desc())
+            .limit(limit)
+            .all()
+        )
+
+        failed = (
+            db.query(models.FailedScan)
+            .join(
+                models.FailureType,
+                models.FailedScan.failure_type_id == models.FailureType.id,
+                isouter=True,
+            )
+            .order_by(models.FailedScan.timestamp.desc())
+            .limit(limit)
+            .all()
+        )
+
+        entries = []
+
+        for log in attendance:
+            if not log.user:
+                continue
+            # Each row is one tap event. Its timestamp lives in `time_in`;
+            # the action is decided by `log_type` (with a safe fallback so
+            # legacy rows still render correctly).
+            ts = log.time_in
+            is_exit = (log.log_type == models.LogTypeEnum.time_out)
+            action = "TIME OUT" if is_exit else "TIME IN"
+            role_val = None
+            try:
+                role_val = log.user.role.value if log.user.role else None
+            except Exception:
+                role_val = None
+            entries.append({
+                "id": f"att-{log.id}",
+                "type": "attendance",
+                "log_type": "time_out" if is_exit else "time_in",
+                "full_name": log.user.full_name,
+                "role": role_val,
+                "department": (
+                    log.user.department.name if log.user.department else None
+                ),
+                "id_no": log.user.id_no,
+                "status": action,
+                "success": True,
+                "failure_reason": None,
+                "timestamp": ts.isoformat() if ts else None,
+                "image_path": log.user.image_path or None,
+            })
+
+        for scan in failed:
+            ftype = (
+                scan.failure_type_rel.name
+                if scan.failure_type_rel else "Unknown"
+            )
+            entries.append({
+                "id": f"fail-{scan.id}",
+                "type": "failed",
+                "log_type": "failed",
+                "full_name": "Unknown",
+                "role": None,
+                "department": None,
+                "id_no": scan.scanned_id or None,
+                "status": "FAILED",
+                "success": False,
+                "failure_reason": scan.failure_reason or ftype,
+                "timestamp": scan.timestamp.isoformat() if scan.timestamp else None,
+                "image_path": scan.image_path or None,
+            })
+
+        entries.sort(
+            key=lambda e: e.get("timestamp") or "",
+            reverse=True,
+        )
+        entries = entries[:limit]
+
+        return {"logs": entries, "count": len(entries)}
+
+    except Exception as e:
+        print(f"❌ Error fetching recent logs: {e}")
+        return {"logs": [], "count": 0}
+
+
 def _csv_response(rows, header, filename_base):
     """Build UTF-8 CSV (with BOM for Excel) as a streaming response."""
     buf = io.StringIO()
@@ -580,8 +871,18 @@ def export_complete_audit_csv(db: Session = Depends(get_db)):
     if not logs:
         w.writerow(["(no attendance records)"])
     else:
+        # Re-write header for this section to include the per-row action type.
+        w.writerow([
+            "Log ID", "Full Name", "ID Number", "Role", "Department",
+            "Date", "Type", "Time",
+        ])
         for log in logs:
             if log.user:
+                action = (
+                    "TIME OUT"
+                    if log.log_type == models.LogTypeEnum.time_out
+                    else "TIME IN"
+                )
                 w.writerow([
                     str(log.id),
                     log.user.full_name,
@@ -589,8 +890,8 @@ def export_complete_audit_csv(db: Session = Depends(get_db)):
                     log.user.role.value.title(),
                     log.user.department.name if log.user.department else "Unknown",
                     log.log_date.strftime("%Y-%m-%d"),
+                    action,
                     log.time_in.strftime("%I:%M:%S %p"),
-                    log.time_out.strftime("%I:%M:%S %p") if log.time_out else "N/A",
                 ])
     w.writerow([f"Total attendance records: {len(logs)}"])
     w.writerow([])
@@ -629,10 +930,16 @@ def export_complete_audit_csv(db: Session = Depends(get_db)):
 def export_attendance_logs_csv(db: Session = Depends(get_db)):
     """Export attendance logs as CSV."""
     logs = db.query(models.AttendanceLog).order_by(models.AttendanceLog.time_in.desc()).all()
-    header = ["Log ID", "Full Name", "ID Number", "Role", "Department", "Date", "Time In", "Time Out"]
+    # Each row is a single tap event — one of TIME IN or TIME OUT.
+    header = ["Log ID", "Full Name", "ID Number", "Role", "Department", "Date", "Type", "Time"]
     rows = []
     for log in logs:
         if log.user:
+            action = (
+                "TIME OUT"
+                if log.log_type == models.LogTypeEnum.time_out
+                else "TIME IN"
+            )
             rows.append([
                 str(log.id),
                 log.user.full_name,
@@ -640,8 +947,8 @@ def export_attendance_logs_csv(db: Session = Depends(get_db)):
                 log.user.role.value.title(),
                 log.user.department.name if log.user.department else "Unknown",
                 log.log_date.strftime("%Y-%m-%d"),
+                action,
                 log.time_in.strftime("%I:%M:%S %p"),
-                log.time_out.strftime("%I:%M:%S %p") if log.time_out else "N/A",
             ])
     return _csv_response(rows, header, "attendance_logs")
 
@@ -1001,49 +1308,17 @@ async def verify_entry(id_no: str = Form(...), image: UploadFile = File(...), db
     
     if scanned_user.id == recognized_user.id:
         # --- UPDATE ATTENDANCE LOG ---
+        # Only reaches here on a SUCCESSFUL match (face + ID confirmed).
+        # The helper counts prior successful taps today and alternates:
+        #   even prior count → TIME IN, odd prior count → TIME OUT.
+        # Failed scans take a different branch and never touch this path,
+        # so they cannot advance the IN/OUT sequence.
         current_time = datetime.now()
         today = date.today()
-        
-        # Check for the MOST RECENT attendance log for today (to support multiple cycles)
-        existing_log = db.query(models.AttendanceLog).filter(
-            models.AttendanceLog.user_id == recognized_user.id,
-            models.AttendanceLog.log_date == today
-        ).order_by(models.AttendanceLog.time_in.desc()).first()
-        
-        if existing_log:
-            if existing_log.time_out is None:
-                # User is checking out (first scan had TIME IN, second scan is TIME OUT)
-                existing_log.time_out = current_time
-                db.commit()
-                status_message = "TIME OUT"
-                log_time = existing_log.time_out.strftime("%I:%M:%S %p")
-                print(f"✅ {recognized_user.full_name} checked OUT at {log_time}")
-            else:
-                # User already completed a cycle (TIME IN + TIME OUT)
-                # Start a NEW cycle by creating a new TIME IN record
-                new_log = models.AttendanceLog(
-                    user_id=recognized_user.id,
-                    time_in=current_time,
-                    log_date=today
-                )
-                db.add(new_log)
-                db.commit()
-                status_message = "TIME IN"
-                log_time = new_log.time_in.strftime("%I:%M:%S %p")
-                print(f"✅ {recognized_user.full_name} starting NEW cycle - checked IN at {log_time}")
-        else:
-            # User is checking in (first scan)
-            new_log = models.AttendanceLog(
-                user_id=recognized_user.id,
-                time_in=current_time,
-                log_date=today
-            )
-            db.add(new_log)
-            db.commit()
-            status_message = "TIME IN"
-            log_time = new_log.time_in.strftime("%I:%M:%S %p")
-            print(f"✅ {recognized_user.full_name} checked IN at {log_time}")
-        
+        status_message, log_time = record_successful_attendance(
+            db, recognized_user.id, current_time
+        )
+        print(f"✅ {recognized_user.full_name} recorded {status_message} at {log_time}")
         print("✅ Final Result: SUCCESS (ID and Face match)")
         return {
             "status": "SUCCESS",
@@ -1446,50 +1721,17 @@ async def verify_face_first(image: UploadFile = File(...), id_no: str = Form(Non
                 "scanned_id": id_no
             }
         
-        # SUCCESS - ID matches face, log attendance
+        # SUCCESS - ID matches face, log attendance.
+        # Alternate TIME IN / TIME OUT based on successful-tap parity for today.
+        # Failed paths above (no face, spoof, mismatch, low confidence) already
+        # returned early, so they never reach this code and cannot alter the
+        # sequence.
         current_time = datetime.now()
         today = date.today()
-        
-        # Check for the MOST RECENT attendance log for today (to support multiple cycles)
-        existing_log = db.query(models.AttendanceLog).filter(
-            models.AttendanceLog.user_id == recognized_user.id,
-            models.AttendanceLog.log_date == today
-        ).order_by(models.AttendanceLog.time_in.desc()).first()
-        
-        if existing_log:
-            if existing_log.time_out is None:
-                # User is checking out (first scan had TIME IN, second scan is TIME OUT)
-                existing_log.time_out = current_time
-                db.commit()
-                status_message = "TIME OUT"
-                log_time = existing_log.time_out.strftime("%I:%M:%S %p")
-                print(f"✅ {recognized_user.full_name} checked OUT at {log_time}")
-            else:
-                # User already completed a cycle (TIME IN + TIME OUT)
-                # Start a NEW cycle by creating a new TIME IN record
-                new_log = models.AttendanceLog(
-                    user_id=recognized_user.id,
-                    time_in=current_time,
-                    log_date=today
-                )
-                db.add(new_log)
-                db.commit()
-                status_message = "TIME IN"
-                log_time = new_log.time_in.strftime("%I:%M:%S %p")
-                print(f"✅ {recognized_user.full_name} starting NEW cycle - checked IN at {log_time}")
-        else:
-            # User is checking in (first scan)
-            new_log = models.AttendanceLog(
-                user_id=recognized_user.id,
-                time_in=current_time,
-                log_date=today
-            )
-            db.add(new_log)
-            db.commit()
-            status_message = "TIME IN"
-            log_time = new_log.time_in.strftime("%I:%M:%S %p")
-            print(f"✅ {recognized_user.full_name} checked IN at {log_time}")
-        
+        status_message, log_time = record_successful_attendance(
+            db, recognized_user.id, current_time
+        )
+        print(f"✅ {recognized_user.full_name} recorded {status_message} at {log_time}")
         print("✅ Final Result: SUCCESS - Face + ID Match!")
         
         # CRITICAL FIX: Reset anti-spoofing state after successful scan
@@ -1652,47 +1894,14 @@ async def verify_entry_with_json_images(id_no: str = Form(...), image: UploadFil
         }
     
     if scanned_user.id == recognized_user.id:
-        # Successful verification - log attendance
+        # Successful verification - log attendance using parity-based rule so
+        # only successful taps advance TIME IN → TIME OUT → TIME IN → ...
         current_time = datetime.now()
         today = date.today()
-        
-        # Check for the MOST RECENT attendance log for today (to support multiple cycles)
-        existing_log = db.query(models.AttendanceLog).filter(
-            models.AttendanceLog.user_id == recognized_user.id,
-            models.AttendanceLog.log_date == today
-        ).order_by(models.AttendanceLog.time_in.desc()).first()
-        
-        if existing_log:
-            if existing_log.time_out is None:
-                # User is checking out (first scan had TIME IN, second scan is TIME OUT)
-                existing_log.time_out = current_time
-                db.commit()
-                status_message = "TIME OUT"
-                log_time = existing_log.time_out.strftime("%I:%M:%S %p")
-            else:
-                # User already completed a cycle (TIME IN + TIME OUT)
-                # Start a NEW cycle by creating a new TIME IN record
-                new_log = models.AttendanceLog(
-                    user_id=recognized_user.id,
-                    time_in=current_time,
-                    log_date=today
-                )
-                db.add(new_log)
-                db.commit()
-                status_message = "TIME IN"
-                log_time = new_log.time_in.strftime("%I:%M:%S %p")
-        else:
-            # User is checking in (first scan)
-            new_log = models.AttendanceLog(
-                user_id=recognized_user.id,
-                time_in=current_time,
-                log_date=today
-            )
-            db.add(new_log)
-            db.commit()
-            status_message = "TIME IN"
-            log_time = new_log.time_in.strftime("%I:%M:%S %p")
-        
+        status_message, log_time = record_successful_attendance(
+            db, recognized_user.id, current_time
+        )
+
         return {
             "status": "SUCCESS",
             "captured_image": captured_image_json,
@@ -1806,15 +2015,8 @@ def recognition_thread_worker(loop: asyncio.AbstractEventLoop, websocket: WebSoc
                     last_scan = last_scan_times.get(user.id)
                     if not last_scan or (current_time - last_scan).total_seconds() > COOLDOWN_SECONDS:
                         last_scan_times[user.id] = current_time
-                        today = date.today()
-                        existing_log = db.query(models.AttendanceLog).filter(models.AttendanceLog.user_id == user.id, models.AttendanceLog.log_date == today).order_by(models.AttendanceLog.time_in.desc()).first()
-                        if existing_log:
-                            if existing_log.time_out is None:
-                                existing_log.time_out = current_time; db.commit(); status_message = "Time Out"; log_time = existing_log.time_out.strftime("%I:%M:%S %p")
-                            else:
-                                new_log = models.AttendanceLog(user_id=user.id, time_in=current_time, log_date=today); db.add(new_log); db.commit(); status_message = "Time In"; log_time = new_log.time_in.strftime("%I:%M:%S %p")
-                        else:
-                            new_log = models.AttendanceLog(user_id=user.id, time_in=current_time, log_date=today); db.add(new_log); db.commit(); status_message = "Time In"; log_time = new_log.time_in.strftime("%I:%M:%S %p")
+                        # Parity-based TIME IN / TIME OUT — only successful taps alternate.
+                        status_message, log_time = record_successful_attendance(db, user.id, current_time)
                         latest_scan_data = {"full_name": user.full_name, "id_no": user.id_no, "image_path": user.image_path, "role": user.role.value, "department": user.department.name if user.department else "Unknown", "status": status_message, "log_time": log_time}
             today = date.today()
             total_entries_today = db.query(models.AttendanceLog).filter(models.AttendanceLog.log_date == today).count()
@@ -2137,51 +2339,25 @@ async def verify_gate_entry(rfid_uid: str, db: Session = Depends(get_db)):
                 models.AttendanceLog.log_date == today
             ).order_by(models.AttendanceLog.time_in.desc()).first()
             if existing_log:
-                if existing_log.time_out:
+                # Each row is ONE tap event under the new schema.
+                # Its action type is stored in log_type and its wall-clock
+                # time lives in `time_in` (kept that name for compatibility).
+                if existing_log.log_type == models.LogTypeEnum.time_out:
                     status_message = "TIME OUT"
-                    log_time = existing_log.time_out.strftime("%I:%M:%S %p")
                 else:
                     status_message = "TIME IN"
-                    log_time = existing_log.time_in.strftime("%I:%M:%S %p")
+                log_time = existing_log.time_in.strftime("%I:%M:%S %p")
             else:
                 status_message = "TIME IN"
                 log_time = current_time.strftime("%I:%M:%S %p")
         else:
-            # Normal path — log attendance now
-            existing_log = db.query(models.AttendanceLog).filter(
-                models.AttendanceLog.user_id == user.id,
-                models.AttendanceLog.log_date == today
-            ).order_by(models.AttendanceLog.time_in.desc()).first()
-            
-            if existing_log:
-                if existing_log.time_out is None:
-                    existing_log.time_out = current_time
-                    db.commit()
-                    status_message = "TIME OUT"
-                    log_time = existing_log.time_out.strftime("%I:%M:%S %p")
-                    print(f"✅ {user.full_name} checked OUT at {log_time}")
-                else:
-                    new_log = models.AttendanceLog(
-                        user_id=user.id,
-                        time_in=current_time,
-                        log_date=today
-                    )
-                    db.add(new_log)
-                    db.commit()
-                    status_message = "TIME IN"
-                    log_time = new_log.time_in.strftime("%I:%M:%S %p")
-                    print(f"✅ {user.full_name} starting NEW cycle - checked IN at {log_time}")
-            else:
-                new_log = models.AttendanceLog(
-                    user_id=user.id,
-                    time_in=current_time,
-                    log_date=today
-                )
-                db.add(new_log)
-                db.commit()
-                status_message = "TIME IN"
-                log_time = new_log.time_in.strftime("%I:%M:%S %p")
-                print(f"✅ {user.full_name} checked IN at {log_time}")
+            # Normal path — log attendance now using the parity rule.
+            # (Only successful taps advance the TIME IN / TIME OUT sequence;
+            # any failure branch above returns early and cannot get here.)
+            status_message, log_time = record_successful_attendance(
+                db, user.id, current_time
+            )
+            print(f"✅ {user.full_name} recorded {status_message} at {log_time}")
         # ─────────────────────────────────────────────────────────────────────
         
         attendance_data = {

@@ -2,16 +2,97 @@
 
 .card {
   background-color: white;
-  padding: 15px;
+  padding: clamp(12px, 1.4vw, 16px);
   border-radius: 10px;
-  box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
   display: flex;
   align-items: center;
   gap: 12px;
   border: 1px solid #f1f5f9;
-  transition: box-shadow 0.2s, transform 0.2s;
+  transition:
+    box-shadow 0.2s ease,
+    transform 0.2s ease,
+    border-color 0.2s ease,
+    background-color 0.2s ease;
+  position: relative;
+  user-select: none;
+  min-width: 0;
 }
-.card:hover { box-shadow: 0 4px 12px rgba(0,0,0,0.15); }
+
+.card:hover {
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+}
+
+/* ── Interactive (clickable filter) variant ────────────────────────── */
+.card-interactive {
+  cursor: pointer;
+}
+
+.card-interactive:hover {
+  transform: translateY(-2px) scale(1.015);
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.12);
+  border-color: #e2e8f0;
+}
+
+.card-interactive:active {
+  transform: translateY(0) scale(0.99);
+  box-shadow: 0 4px 10px rgba(15, 23, 42, 0.1);
+}
+
+.card-interactive:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.35);
+}
+
+/* ── Active (selected) state ──────────────────────────────────────── */
+.card-active {
+  border-color: transparent;
+  box-shadow:
+    0 10px 24px rgba(15, 23, 42, 0.12),
+    0 0 0 2px currentColor;
+}
+
+.card-active-total {
+  color: #9E8383;
+  background: linear-gradient(180deg, #ffffff 0%, #fbf6f6 100%);
+}
+
+.card-active-students {
+  color: #144272;
+  background: linear-gradient(180deg, #ffffff 0%, #f4f7fb 100%);
+}
+
+.card-active-staff {
+  color: #28AF2D;
+  background: linear-gradient(180deg, #ffffff 0%, #f3faf4 100%);
+}
+
+.card-active-failed {
+  color: #dc2626;
+  background: linear-gradient(180deg, #ffffff 0%, #fdf4f4 100%);
+}
+
+.card-active-exit {
+  color: #b45309;
+  background: linear-gradient(180deg, #ffffff 0%, #fff8ed 100%);
+}
+
+.card-active-logs {
+  color: #0f766e;
+  background: linear-gradient(180deg, #ffffff 0%, #eefbf7 100%);
+}
+
+/* Subtle indicator bar at the bottom of the active card */
+.card-active-indicator {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 6px;
+  height: 3px;
+  border-radius: 3px;
+  background: currentColor;
+  opacity: 0.9;
+}
 
 .card .card-icon {
   font-size: 16px;
@@ -21,23 +102,76 @@
   display: grid;
   place-items: center;
   color: white;
+  flex-shrink: 0;
+  transition: transform 0.25s ease, box-shadow 0.25s ease;
 }
-.card .card-icon.total { background: linear-gradient(135deg, #B79696, #9E8383); }
-.card .card-icon.students { background: linear-gradient(135deg, #231A4A, #144272); }
-.card .card-icon.staff { background: linear-gradient(135deg, #328F68, #28AF2D); }
-.card .card-icon.failed { background: linear-gradient(135deg, #ef4444, #dc2626); }
+
+.card-interactive:hover .card-icon {
+  transform: scale(1.05);
+}
+
+.card-active .card-icon {
+  box-shadow: 0 6px 14px rgba(15, 23, 42, 0.18);
+  transform: scale(1.05);
+}
+
+.card .card-icon.total {
+  background: linear-gradient(135deg, #B79696, #9E8383);
+}
+
+.card .card-icon.students {
+  background: linear-gradient(135deg, #231A4A, #144272);
+}
+
+.card .card-icon.staff {
+  background: linear-gradient(135deg, #328F68, #28AF2D);
+}
+
+.card .card-icon.failed {
+  background: linear-gradient(135deg, #ef4444, #dc2626);
+}
+
+.card .card-icon.exit {
+  background: linear-gradient(135deg, #f59e0b, #b45309);
+}
+
+.card .card-icon.logs {
+  background: linear-gradient(135deg, #14b8a6, #0f766e);
+}
+
+.card .text {
+  min-width: 0;
+  flex: 1 1 auto;
+}
 
 .card .text h3 {
-  font-size: 13px;
+  font-size: clamp(11px, 0.95vw, 13px);
   color: #64748b;
   font-weight: 500;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
   text-transform: uppercase;
   letter-spacing: 0.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
+
 .card .text p {
-  font-size: 24px;
+  font-size: clamp(18px, 2vw, 24px);
   font-weight: 700;
   color: #1e293b;
   transition: color 0.3s ease;
+  line-height: 1.1;
+}
+
+@media (max-width: 480px) {
+  .card {
+    gap: 10px;
+  }
+
+  .card .card-icon {
+    width: 36px;
+    height: 36px;
+    font-size: 14px;
+  }
 }

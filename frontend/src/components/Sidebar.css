@@ -1,7 +1,7 @@
 /* In frontend/src/components/Sidebar.css */
 
 .sidebar {
-  padding-top: 55px;
+  padding-top: 65px;
   width: 60px;
   background: linear-gradient(180deg, #0A2647 0%, #144272 50%, #2C74B3 100%);
   padding-bottom: 15px;
@@ -51,4 +51,32 @@
 
 .sidebar .icon:hover i {
   transform: translate(-50%, -50%);
+}
+
+/* ── Mobile: slim down the sidebar to save horizontal space ───── */
+@media (max-width: 768px) {
+  .sidebar {
+    width: 48px;
+    padding-top: 60px;
+  }
+
+  .sidebar .icon {
+    width: 48px;
+    height: 56px;
+  }
+
+  .sidebar .icon i {
+    font-size: 18px;
+  }
+}
+
+@media (max-width: 480px) {
+  .sidebar {
+    width: 44px;
+  }
+
+  .sidebar .icon {
+    width: 44px;
+    height: 52px;
+  }
 }

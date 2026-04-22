@@ -3,11 +3,14 @@
 .main-content {
   display: flex;
   flex-direction: column;
-  flex-grow: 1;
-  padding: 20px;
+  flex: 1 1 auto;
+  padding: clamp(12px, 2vw, 24px);
+  overflow-x: hidden;
   overflow-y: auto;
   background-color: #f8fafc;
-  margin-top: 55px;
+  margin-top: 65px; /* matches .top-bar fixed height */
+  min-width: 0;
+  width: 100%;
 }
 
 .analytics-header {
@@ -19,15 +22,19 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
   border-bottom: 1px solid #e2e8f0;
-  padding: 2px 0;
-  margin-bottom: 5px;
+  padding: 2px 0 10px;
+  margin-bottom: 8px;
 }
+
 .analytics-header h1 {
-  font-size: 28px;
+  font-size: clamp(20px, 2.4vw, 28px);
   font-weight: 700;
   color: #1e293b;
   letter-spacing: -0.5px;
+  line-height: 1.2;
 }
 
 .actions {
@@ -35,21 +42,24 @@
   align-items: center;
   gap: 8px;
   color: #64748b;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 .timestamp {
-  font-size: 17px;
+  font-size: clamp(13px, 1.2vw, 17px);
   color: #64748b;
   text-align: right;
 }
 
 .timestamp-wrapper {
   display: flex;
-  justify-content: flex-end; /* Aligns the group to the right */
-  align-items: center;      /* Vertically aligns the icon and text */
-  gap: 8px;                 /* Creates space between the icon and text */
-  font-size: 17px;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  font-size: clamp(13px, 1.2vw, 17px);
   color: #64748b;
+  flex-wrap: wrap;
 }
 
 
@@ -103,12 +113,39 @@
   min-width: auto !important;
 }
 
+/*
+  Dashboard stat cards grid.
+  6 cards: Total Entries · Total Exit · Total Students · Total Staff · Failed Scans · Total Logs
+  - 6 columns on wide desktops
+  - 3 columns on laptops / tablets
+  - 2 columns on small tablets
+  - 1 column on phones
+*/
 .stat-cards {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 15px;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: clamp(10px, 1.2vw, 16px);
   margin-bottom: 20px;
   flex-shrink: 0;
+  width: 100%;
+}
+
+@media (max-width: 1400px) {
+  .stat-cards {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  .stat-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 520px) {
+  .stat-cards {
+    grid-template-columns: 1fr;
+  }
 }
 
 .result-section {
@@ -116,15 +153,18 @@
   flex-direction: column;
   gap: 15px;
   flex-grow: 1;
+  width: 100%;
+  min-width: 0;
 }
 
 .result-area {
   background-color: #e2e8f0;
-  padding: 30px;
+  padding: clamp(16px, 2.4vw, 30px);
   border-radius: 10px;
-  width: 1600px;
-  min-height: 320px;
-  margin-top: 65px;
+  width: 100%;
+  max-width: 1600px;
+  margin: clamp(24px, 4vw, 64px) auto 0;
+  min-height: 280px;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -133,6 +173,8 @@
   border: 1px solid #cbd5e1;
   flex-grow: 1;
   position: relative;
+  overflow: hidden;
+  box-sizing: border-box;
 }
 
 /* Queue layout: up to 3 cards side by side */
@@ -141,9 +183,10 @@
   flex-direction: row;
   justify-content: center;
   align-items: flex-start;
-  gap: 24px;
+  gap: clamp(12px, 1.6vw, 24px);
   width: 100%;
   padding: 10px 0;
+  flex-wrap: wrap;
 }
 
 .result-queue-item {
@@ -388,22 +431,64 @@
 }
 
 /* Responsive Design */
+@media (max-width: 900px) {
+  .analytics-header-top {
+    align-items: flex-start;
+  }
+
+  .actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .timestamp-wrapper {
+    justify-content: flex-start;
+  }
+}
+
 @media (max-width: 768px) {
+  .main-content {
+    padding: 14px;
+    margin-top: 60px;
+  }
+
   .test-controls {
     flex-direction: column;
     align-items: stretch;
   }
-  
+
   .id-selection {
     min-width: auto;
+    width: 100%;
   }
-  
+
   .camera-controls {
     justify-content: center;
   }
-  
+
   .btn {
     justify-content: center;
+  }
+
+  .face-scan-indicator {
+    position: static;
+    align-self: flex-end;
+    margin-bottom: 8px;
+  }
+}
+
+@media (max-width: 480px) {
+  .main-content {
+    padding: 10px;
+  }
+
+  .analytics-header h1 {
+    font-size: 22px;
+  }
+
+  .result-area {
+    padding: 16px;
+    margin-top: 24px;
   }
 }
 
@@ -577,10 +662,30 @@
     width: 95vw;
     max-width: 500px;
     padding: 20px;
+    max-height: 90vh;
+    overflow-y: auto;
   }
-  
+
   .register-modal form {
     grid-template-columns: 1fr;
     gap: 12px;
+  }
+
+  .register-modal .btn-primary,
+  .register-modal .btn-secondary {
+    flex: 1;
+    min-width: 0;
+  }
+}
+
+@media (max-width: 480px) {
+  .register-modal {
+    padding: 16px;
+    border-radius: 12px;
+  }
+
+  .register-modal h2 {
+    font-size: 1.25rem;
+    margin-bottom: 10px;
   }
 }

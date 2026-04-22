@@ -11,6 +11,14 @@ class RoleEnum(Enum):
     staff = "staff"
 
 
+class LogTypeEnum(Enum):
+    """Per-tap action type. Each successful tap stores one AttendanceLog row
+    with log_type = time_in or time_out, so entries and exits are kept as
+    separate history records."""
+    time_in = "time_in"
+    time_out = "time_out"
+
+
 class FailureTypeEnum(Enum):
     no_face_detected = "no_face_detected"
     face_mismatch = "face_mismatch"
@@ -37,12 +45,29 @@ class User(Base):  # <--- RENAMED from Person to User
 
 
 class AttendanceLog(Base):
+    """
+    One row per SUCCESSFUL tap event.
+
+    Business rule (per user, per calendar day):
+      odd-numbered successful tap  → TIME IN   (log_type = time_in)
+      even-numbered successful tap → TIME OUT  (log_type = time_out)
+
+    `time_in` holds the wall-clock timestamp of THIS event regardless of type
+    (kept as the column name for backward compatibility with existing queries
+    and exports). `time_out` is retained only for legacy rows created before
+    this migration; new rows always leave it NULL.
+    """
     __tablename__ = "attendance_logs"
     id = Column(Integer, primary_key=True, index=True)
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)  # <--- CHANGED from person_id and "people.id"
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     log_date = Column(Date, default=datetime.date.today, nullable=False)
     time_in = Column(DateTime, default=datetime.datetime.now, nullable=False)
-    time_out = Column(DateTime, nullable=True)
+    time_out = Column(DateTime, nullable=True)  # legacy; no longer written for new rows
+    log_type = Column(
+        SQLAlchemyEnum(LogTypeEnum),
+        default=LogTypeEnum.time_in,
+        nullable=False,
+    )
 
     user = relationship("User", back_populates="logs")
 

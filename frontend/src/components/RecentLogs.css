@@ -1,0 +1,582 @@
+/* RecentLogs.css — Horizontal live activity strip with hover face preview */
+
+.recent-logs {
+  --rl-gap: 14px;
+  --rl-visible: 5;
+  --rl-card-height: 240px;
+  background: #ffffff;
+  border-radius: 14px;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04),
+    0 8px 24px rgba(15, 23, 42, 0.03);
+  width: 100%;
+  max-width: 1600px;
+  margin: clamp(18px, 2.5vw, 28px) auto 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+/* ── Header ─────────────────────────────────────────────────────────── */
+
+.rl-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: clamp(14px, 1.6vw, 18px) clamp(14px, 2vw, 22px);
+  border-bottom: 1px solid #eef2f7;
+  background: linear-gradient(180deg, #ffffff 0%, #fbfcfe 100%);
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.rl-header-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.rl-header-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #3b82f6, #6366f1);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  box-shadow: 0 6px 14px rgba(59, 130, 246, 0.25);
+}
+
+.rl-header-left h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  color: #0f172a;
+  letter-spacing: -0.2px;
+}
+
+.rl-header-left p {
+  margin: 2px 0 0 0;
+  font-size: 12px;
+  color: #64748b;
+}
+
+.rl-count {
+  color: #94a3b8;
+  font-weight: 500;
+}
+
+.rl-header-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.rl-live-dot {
+  width: 8px;
+  height: 8px;
+  background: #22c55e;
+  border-radius: 50%;
+  box-shadow: 0 0 0 4px rgba(34, 197, 94, 0.15);
+  animation: rl-pulse 1.6s ease-in-out infinite;
+}
+
+.rl-live-dot-error {
+  background: #ef4444;
+  box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.15);
+  animation: none;
+}
+
+@keyframes rl-pulse {
+  0%, 100% { box-shadow: 0 0 0 4px rgba(34, 197, 94, 0.15); }
+  50%      { box-shadow: 0 0 0 8px rgba(34, 197, 94, 0.05); }
+}
+
+.rl-live-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+}
+
+.rl-refresh-btn {
+  margin-left: 4px;
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #f1f5f9;
+  color: #475569;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: all 0.18s ease;
+  font-size: 12px;
+}
+
+.rl-refresh-btn:hover {
+  background: #e2e8f0;
+  color: #1e293b;
+  transform: translateY(-1px);
+}
+
+.rl-refresh-btn:active {
+  transform: translateY(0);
+}
+
+/* ── Horizontal scroll strip ────────────────────────────────────────── */
+
+.rl-strip-wrap {
+  position: relative;
+  padding: clamp(12px, 1.6vw, 18px) clamp(12px, 2vw, 20px) clamp(14px, 2vw, 22px);
+  overflow: hidden;
+  background:
+    linear-gradient(90deg, #ffffff 0, rgba(255, 255, 255, 0) 24px) left center / 32px 100% no-repeat,
+    linear-gradient(-90deg, #ffffff 0, rgba(255, 255, 255, 0) 24px) right center / 32px 100% no-repeat,
+    #ffffff;
+  min-width: 0;
+}
+
+.rl-strip-empty {
+  padding: 36px 20px;
+}
+
+.rl-strip {
+  list-style: none;
+  margin: 0;
+  padding: 4px 2px 10px;
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  gap: var(--rl-gap);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-behavior: smooth;
+  scroll-snap-type: x mandatory;
+  scrollbar-gutter: stable;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Pretty horizontal scrollbar */
+.rl-strip::-webkit-scrollbar {
+  height: 8px;
+}
+
+.rl-strip::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.rl-strip::-webkit-scrollbar-thumb {
+  background: #e2e8f0;
+  border-radius: 8px;
+}
+
+.rl-strip::-webkit-scrollbar-thumb:hover {
+  background: #cbd5e1;
+}
+
+/* Each card takes exactly 1/N of the visible strip (minus gaps) so that
+   exactly N items fit per screen; any extras become horizontal-scroll.
+   N = --rl-visible (default 5 on desktop; reduced at small breakpoints). */
+.rl-card {
+  position: relative;
+  flex: 0 0
+    calc(
+      (100% - (var(--rl-visible) - 1) * var(--rl-gap)) / var(--rl-visible)
+    );
+  max-width:
+    calc(
+      (100% - (var(--rl-visible) - 1) * var(--rl-gap)) / var(--rl-visible)
+    );
+  min-width: 160px;
+  height: var(--rl-card-height);
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  padding: 14px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  scroll-snap-align: start;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition:
+    transform 0.2s ease,
+    box-shadow 0.2s ease,
+    border-color 0.2s ease;
+  overflow: hidden;
+  cursor: default;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.rl-card:hover,
+.rl-card:focus-visible {
+  transform: translateY(-3px);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.1);
+  border-color: #cbd5e1;
+}
+
+.rl-card:focus-visible {
+  box-shadow:
+    0 12px 28px rgba(15, 23, 42, 0.1),
+    0 0 0 3px rgba(59, 130, 246, 0.3);
+}
+
+/* Coloured accent bar along the top of each card */
+.rl-card-accent {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: linear-gradient(90deg, #22c55e, #16a34a);
+}
+
+.rl-card-failed .rl-card-accent {
+  background: linear-gradient(90deg, #ef4444, #dc2626);
+}
+
+.rl-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.rl-card-avatar {
+  position: relative;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: #f1f5f9;
+  box-shadow: 0 0 0 2px #ffffff, 0 0 0 3px #e2e8f0;
+  flex-shrink: 0;
+}
+
+.rl-card-success .rl-card-avatar {
+  box-shadow: 0 0 0 2px #ffffff, 0 0 0 3px #bbf7d0;
+}
+
+.rl-card-failed .rl-card-avatar {
+  box-shadow: 0 0 0 2px #ffffff, 0 0 0 3px #fecaca;
+}
+
+.rl-card-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.rl-card-avatar-fallback {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #94a3b8;
+  background: #f1f5f9;
+  font-size: 18px;
+}
+
+.rl-card-failed .rl-card-avatar-fallback {
+  color: #ef4444;
+  background: #fef2f2;
+}
+
+.rl-card-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: #0f172a;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  letter-spacing: -0.1px;
+}
+
+.rl-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.rl-card-dept {
+  font-size: 11px;
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rl-card-reason {
+  font-size: 11px;
+  font-weight: 500;
+  color: #b91c1c;
+  background: rgba(239, 68, 68, 0.08);
+  border: 1px solid rgba(239, 68, 68, 0.15);
+  padding: 3px 6px;
+  border-radius: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rl-card-time {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px dashed #eef2f7;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rl-card-time > span:first-child {
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+}
+
+.rl-card-time-abs {
+  font-size: 11px;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ── Badges & Status ────────────────────────────────────────────────── */
+
+.rl-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  border-radius: 999px;
+  line-height: 1.4;
+}
+
+.rl-badge-student {
+  background: rgba(59, 130, 246, 0.12);
+  color: #1d4ed8;
+  border: 1px solid rgba(59, 130, 246, 0.18);
+}
+
+.rl-badge-staff {
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+  border: 1px solid rgba(16, 185, 129, 0.2);
+}
+
+.rl-badge-unknown {
+  background: rgba(148, 163, 184, 0.15);
+  color: #475569;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+.rl-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  border-radius: 999px;
+  line-height: 1.4;
+  flex-shrink: 0;
+}
+
+.rl-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.rl-status-success {
+  background: rgba(34, 197, 94, 0.12);
+  color: #15803d;
+  border: 1px solid rgba(34, 197, 94, 0.2);
+}
+
+.rl-status-failed {
+  background: rgba(239, 68, 68, 0.1);
+  color: #b91c1c;
+  border: 1px solid rgba(239, 68, 68, 0.2);
+}
+
+/* ── Empty / Loading ────────────────────────────────────────────────── */
+
+.rl-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 32px 24px;
+  color: #64748b;
+  font-size: 14px;
+  text-align: center;
+}
+
+.rl-empty-icon {
+  font-size: 20px;
+  color: #cbd5e1;
+}
+
+.rl-spinner {
+  width: 18px;
+  height: 18px;
+  border: 2px solid #e2e8f0;
+  border-top-color: #3b82f6;
+  border-radius: 50%;
+  animation: rl-spin 0.9s linear infinite;
+}
+
+@keyframes rl-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ── Hover Preview Card ─────────────────────────────────────────────── */
+
+.rl-preview {
+  position: fixed;
+  z-index: 1000;
+  background: #ffffff;
+  border-radius: 14px;
+  border: 1px solid #e2e8f0;
+  box-shadow:
+    0 20px 50px rgba(15, 23, 42, 0.18),
+    0 2px 8px rgba(15, 23, 42, 0.06);
+  overflow: hidden;
+  pointer-events: none;
+  animation: rl-preview-in 0.18s ease-out;
+}
+
+@keyframes rl-preview-in {
+  from { opacity: 0; transform: translateY(4px) scale(0.98); }
+  to   { opacity: 1; transform: translateY(0)   scale(1); }
+}
+
+.rl-preview-image-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  background: #0f172a;
+  overflow: hidden;
+}
+
+.rl-preview-image-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.rl-preview-fallback {
+  position: absolute;
+  inset: 0;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: #94a3b8;
+  background: linear-gradient(135deg, #1e293b, #0f172a);
+  font-size: 13px;
+}
+
+.rl-preview-fallback i {
+  font-size: 28px;
+}
+
+.rl-preview-body {
+  padding: 12px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rl-preview-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: #0f172a;
+  letter-spacing: -0.1px;
+}
+
+.rl-preview-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.rl-preview-sub {
+  font-size: 12px;
+  color: #64748b;
+}
+
+.rl-preview-reason {
+  font-size: 12px;
+  color: #b91c1c;
+  font-weight: 500;
+  background: rgba(239, 68, 68, 0.08);
+  border: 1px solid rgba(239, 68, 68, 0.15);
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+
+.rl-preview-time {
+  font-size: 11px;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+  margin-top: 2px;
+}
+
+/* ── Responsive: show fewer cards per viewport on narrower widths ──── */
+
+@media (max-width: 1280px) {
+  .recent-logs { --rl-visible: 4; }
+}
+
+@media (max-width: 1024px) {
+  .recent-logs { --rl-visible: 3; }
+}
+
+@media (max-width: 768px) {
+  .recent-logs {
+    --rl-visible: 2;
+    --rl-card-height: 225px;
+    --rl-gap: 10px;
+  }
+
+  .rl-header-left h2 { font-size: 15px; }
+  .rl-header-left p  { font-size: 11px; }
+  .rl-header-icon    { width: 34px; height: 34px; font-size: 14px; }
+}
+
+@media (max-width: 520px) {
+  .recent-logs {
+    --rl-visible: 1.6; /* peek at next card to hint scrollability */
+    --rl-card-height: 220px;
+  }
+
+  .rl-card { min-width: 170px; }
+  .rl-preview { max-width: calc(100vw - 24px); }
+}
+
+@media (max-width: 380px) {
+  .recent-logs { --rl-visible: 1.2; }
+}
